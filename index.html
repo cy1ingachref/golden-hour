@@ -9,16 +9,31 @@ canvas{display:block;width:100vw;height:100dvh}
 p{color:#f3c98a;font:16px/1.5 Consolas,monospace;padding:24px;max-width:60ch}
 nav{position:fixed;right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px;max-width:calc(100vw - 32px)}
 fieldset{margin:0;padding:0;border:0;display:flex;min-width:0}
-button{font:15px/1 Consolas,Menlo,monospace;min-height:44px;padding:0 14px;border:1px solid #ffe2b0;background:#1b140ccc;color:#ffe9c9;cursor:pointer}
-button+button{border-left:0}
+button,summary,input{box-sizing:border-box;font:15px/1 Consolas,Menlo,monospace;min-height:44px;padding:0 14px;border:1px solid #ffe2b0;border-radius:0;background:#1b140ccc;color:#ffe9c9;cursor:pointer}
+fieldset button+button{border-left:0}
 button[aria-pressed=true]{background:#ffe2b0;color:#1b140c}
-button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+:is(button,summary,input):focus-visible{outline:3px solid #fff;outline-offset:3px}
+aside{position:fixed;left:max(16px,env(safe-area-inset-left));top:max(16px,env(safe-area-inset-top));display:grid;gap:10px;justify-items:start;width:min(356px,calc(100vw - 32px));pointer-events:none}
+aside>*{pointer-events:auto}
+summary{display:inline-flex;align-items:center;list-style:none}
+summary::-webkit-details-marker{display:none}
+form{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;padding:12px;background:#1b140ce6;color:#ffe9c9;font:15px/1.4 Consolas,Menlo,monospace}
+form label,form output:not(:empty){width:100%}
+input{flex:1;min-width:0;font-size:16px;cursor:text}
+#player{width:100%}
+#player iframe{display:block;width:100%;height:200px;border:0;margin-bottom:8px}
 </style>
 <canvas role="img" aria-label="Animated ASCII art: a boy and a girl sit under a big tree on a hill, watching the sunset by day and the moon, shooting stars and northern lights by night, with a string of warm bulbs glowing in the tree. Birds pass by, and the seasons can be changed; winter brings a snowman. Press space or click to pause."></canvas>
 <nav aria-label="Scene">
 <fieldset id="season" aria-label="Season"><button type="button" aria-pressed="false">Spring</button><button type="button" aria-pressed="true">Summer</button><button type="button" aria-pressed="false">Autumn</button><button type="button" aria-pressed="false">Winter</button></fieldset>
 <fieldset id="time" aria-label="Time of day"><button type="button" aria-pressed="true">Day</button><button type="button" aria-pressed="false">Night</button></fieldset>
 </nav>
+<aside aria-label="Music">
+<details><summary>Music</summary>
+<form><label for="song">Paste a YouTube link. Only you will hear it.</label><input id="song" type="text" inputmode="url" autocomplete="off" placeholder="https://youtu.be/…" required><button>Play</button><output for="song"></output></form>
+</details>
+<div id="player" hidden><button type="button">Stop music</button></div>
+</aside>
 <script>
 const cv = document.querySelector('canvas'), gl = cv.getContext('webgl2', {antialias:false, alpha:false});
 if (!gl) { document.body.innerHTML = '<p>This scene needs WebGL 2. Turn on hardware acceleration in your browser settings, then reload.</p>'; throw Error('WebGL 2 unavailable'); }
@@ -73,8 +88,8 @@ const SKY = COMMON + `out vec4 o;
 void main(){
   vec2 u=gl_FragCoord.xy/res, p=vec2((u.x-.5)*asp,u.y), s=sun();
   float d=length(p-s), y=p.y;
-  vec3 c=mix(vec3(.95,.50,.20),vec3(.82,.53,.40),smoothstep(.38,.62,y));
-  c=mix(c,vec3(.33,.42,.53),smoothstep(.52,1.05,y+.10*(p.x-s.x)));
+  vec3 c=mix(vec3(1.,.52,.18),vec3(.92,.48,.42),smoothstep(.38,.64,y));
+  c=mix(c,vec3(.31,.40,.61),smoothstep(.52,1.05,y+.10*(p.x-s.x)));
   float cl=smoothstep(.50,.78,fbm(vec2(p.x*1.5-T*.006,y*6.5)+3.)+.10*smoothstep(.5,.9,y));
   float lit=fbm(vec2(p.x*1.5-T*.006,y*6.5-.35)+3.);
   c=mix(c,mix(vec3(1.,.70,.38),vec3(.50,.40,.43),smoothstep(.40,.72,lit)),cl*.75);
@@ -140,7 +155,7 @@ void main(){
   float light=(1.-sh)*mix(1.15,.80,d);
   vc=mix(root,tip*light+root*.8,v*v*.9+.1*(1.-d));
   vc=mix(vc,vec3(.85,.55,.20),.35*(1.-smoothstep(0.,.25,d))*(1.-sh));
-  vc*=SE.x*vec3(.72,1.12,.95)+SE.y*vec3(.92,1.02,.9)+SE.z*vec3(1.12,.76,.62)+SE.w;
+  vc*=SE.x*vec3(.72,1.12,.95)+SE.y*vec3(.78,1.12,.9)+SE.z*vec3(1.12,.76,.62)+SE.w;
   vc=mix(vc,(r<.4?vec3(1.15,.55,.68):r<.7?vec3(1.2,1.1,1.):vec3(1.25,.9,.25))*(1.-sh*.7),bloom*step(.5,v));
   vc=mix(vc,mix(vec3(.40,.42,.56),vec3(1.12,.86,.70),clamp(light*(.35+.5*patchy+.25*near)*(.7+.3*v),0.,1.)),SE.w);
   vec2 pool=vec2((x-tx+.14*S)/(.52*S),(d-.12)/.24);          // warm pool under the string lights
@@ -175,7 +190,7 @@ void main(){
     float h=fract(vb.z*31.);
     vec3 lo=SE.x*vec3(.22,.11,.12)+SE.y*vec3(.036,.052,.018)+SE.z*vec3(.17,.050,.016)+SE.w*vec3(.40,.44,.58);
     vec3 md=SE.x*vec3(.72,.43,.48)+SE.y*vec3(.21,.25,.055)+SE.z*mix(vec3(.74,.17,.04),vec3(.80,.40,.05),h)+SE.w*vec3(.78,.74,.80);
-    vec3 hi=SE.x*vec3(1.35,.88,.82)+SE.y*vec3(1.08,.76,.24)+SE.z*mix(vec3(1.35,.46,.10),vec3(1.40,.80,.16),h)+SE.w*vec3(1.25,1.02,.86);
+    vec3 hi=SE.x*vec3(1.35,.88,.82)+SE.y*vec3(.95,.90,.28)+SE.z*mix(vec3(1.35,.46,.10),vec3(1.40,.80,.16),h)+SE.w*vec3(1.25,1.02,.86);
     vec3 c=mix(lo,md,smoothstep(0.,.45,l));
     c=mix(c,hi,smoothstep(.35,1.1,l));
     c*=.75+.5*fract(vb.z*7.);
@@ -313,7 +328,7 @@ void main(){
   vc=GLOW>.5?vec4(LAMP*on*.62,1):bulb?vec4(mix(vec3(.62,.50,.36),vec3(1.,.90,.62),NI),0):vec4(dusk(vec3(.10,.07,.05),.2),0);
   vec2 p=vec2(treeX(),ground(treeX(),TREE)-.012)+q*S;
   gl_Position=vec4(p.x/asp*2.,p.y*2.-1.,0,1);
-  gl_PointSize=max(bulb?3.:1.6,(GLOW>.5?.052:bulb?.0056+.0012*NI:.0013)*2.*S*res.y);
+  gl_PointSize=max(bulb?3.:1.6,(GLOW>.5?.052:bulb?(.0056+.0012*NI)*BROAD:.0013)*2.*S*res.y);
 }`;
 const BULB_F = COMMON + `flat in vec4 vc; out vec4 o; void main(){ vec2 q=gl_PointCoord*2.-1.; float d=length(q); if(d>1.) discard;
   float k=vc.a>.5?pow(1.-d,2.2)+.35*exp(-d*d*30.):1.; o=vec4(vc.rgb*k,vc.a*min(.8,k*vc.r*.9)); }`;   // halo alpha: how much blue sky it replaces
@@ -379,35 +394,40 @@ void main(){
   c+=tint*up*((r/28.)*exp(-d*1.6)*.50+exp(-d*4.5)*.08);
   c*=1.-.30*pow(length((u-.5)*vec2(1.,.9))*1.35,2.5);
   c=c*(1.+c*.10)/(1.+c*.45)*1.24;                             // soft highlight shoulder
-  o=vec4(expose(c),1);
+  c=mix(vec3(dot(c,vec3(.3,.55,.15))),c,1.10);              // richer colour, then deeper shadows and brighter lights
+  c=expose(max(c,0.)); o=vec4(mix(c,c*c*(3.-2.*c),.35),1);
 }`;
 
-// One output pixel per character cell: average colour, plus the glyph whose shape fits best.
+// One output pixel per character cell: the glyph whose shape fits best, with the colours of the light and the dark part it covers.
 const MATCH = `#version 300 es
 precision highp float; precision highp int; uniform sampler2D A; uniform vec2 grid;
 float h1(uint n){ n=(n<<13)^n; n=n*(n*n*15731u+789221u)+1376312589u; return float(n&0x7fffffffu)/2147483647.; } // keeps flat areas from repeating one glyph
-uniform vec4 G0[95],G1[95]; uniform float dense; out vec4 o;
+uniform vec4 G0[95],G1[95]; uniform float dense; layout(location=0) out vec4 o; layout(location=1) out vec4 bg;
 void main(){
-  vec2 c=floor(gl_FragCoord.xy); vec3 m=vec3(0); vec4 t[2]; float hi=0.,lo=9.;
-  for(int i=0;i<8;i++){ vec3 s=texture(A,(c+vec2(float(i&1)*.5+.25,1.-(float(i>>1)*.25+.125)))/grid).rgb;
-    m+=s/8.; float l=dot(s,vec3(.3,.55,.15)); t[i>>2][i&3]=l; hi=max(hi,l); lo=min(lo,l); }
-  float edge=smoothstep(.12,.5,1.-lo/max(hi,.001));       // flat cells match by density, detailed ones by shape
-  // Exaggerate contrast inside the cell so outlines pick directional glyphs.
-  for(int i=0;i<2;i++) t[i]=pow(t[i]/max(hi,.001),vec4(2.2))*clamp(hi*1.12,0.,1.);
-  int k=0; float best=1e9; uint cid=uint(c.x)*7919u+uint(c.y)*104729u;
-  for(int i=0;i<95;i++){ vec4 a=G0[i]-t[0],b=G1[i]-t[1]; float f=dot(G0[i]+G1[i],vec4(.125))/dense-hi*1.05; float e=mix(9.*f*f,dot(a,a)+dot(b,b),edge)+.5*hi*h1(cid+uint(i)*31337u); if(e<best){best=e;k=i;} }
-  o=vec4(m,float(k)/255.);
+  vec2 c=floor(gl_FragCoord.xy); vec3 s[8],m=vec3(0),L=vec3(0),D=vec3(0); vec4 t[2]; float hi=0.,lo=9.,w=0.;
+  for(int i=0;i<8;i++){ s[i]=texture(A,(c+vec2(float(i&1)*.5+.25,1.-(float(i>>1)*.25+.125)))/grid).rgb;
+    m+=s[i]/8.; float l=dot(s[i],vec3(.3,.55,.15)); t[i>>2][i&3]=l; hi=max(hi,l); lo=min(lo,l); }
+  float edge=smoothstep(.07,.30,(hi-lo)/(hi+.06));        // flat cells match by density, detailed ones by shape
+  for(int i=0;i<2;i++) t[i]=clamp((t[i]-lo)/max(hi-lo,.001),0.,1.);
+  for(int i=0;i<8;i++){ if(dot(s[i],vec3(.3,.55,.15))>=(hi+lo)*.5){ L+=s[i]; w++; } else D+=s[i]; }
+  L/=max(w,1.); D=w<8.?D/(8.-w):L;  int k=0; float best=1e9,cov=.5; uint cid=uint(c.x)*7919u+uint(c.y)*104729u;
+  for(int i=0;i<95;i++){ vec4 a=G0[i]-t[0],b=G1[i]-t[1]; float r=dot(G0[i]+G1[i],vec4(.125)), f=r/dense-(.42+.55*hi), n=h1(cid+uint(i)*31337u);
+    float e=mix(7.*f*f+.55*n,dot(a,a)+dot(b,b)+.10*n,edge); if(e<best){best=e;k=i;cov=r;} }
+  float K=.30*mix(1.,.62,smoothstep(.55,.95,max(m.r,max(m.g,m.b)))); cov*=.8;   // flat cells keep their average brightness
+  edge*=${lite ? '.45' : '1.'};                                          // gentler on phones, where fewer samples look grainy
+  vec3 ink=mix(m*(1.+(1.-cov)*K)+.008,L*1.10,edge); ink/=max(1.,max(ink.r,max(ink.g,ink.b)));  // scale instead of clipping, so gold stays gold
+  o=vec4(ink,float(k)/255.); bg=vec4(mix(m*(1.-cov*K),D*.92,edge),1);
 }`;
 const DRAW = `#version 300 es
-precision highp float; uniform sampler2D A,F; uniform vec2 grid,cell; uniform float H; out vec4 o;
+precision highp float; precision highp int; uniform sampler2D A,F,C; uniform vec2 grid,cell; uniform float H; out vec4 o;
+float h1(uint n){ n=(n<<13)^n; n=n*(n*n*15731u+789221u)+1376312589u; return float(n&0x7fffffffu)/2147483647.; }
 void main(){
-  vec2 p=vec2(gl_FragCoord.x,H-gl_FragCoord.y); ivec2 c=ivec2(p/cell);
-  vec4 m=texelFetch(A,ivec2(c.x,int(grid.y)-1-c.y),0);
-  ivec2 q=ivec2(mod(p,cell)); q.x+=int(m.a*255.+.5)*int(cell.x);
-  float g=texelFetch(F,q,0).r;
-  vec3 ink=m.rgb*1.28+.02; ink/=max(1.,max(ink.r,max(ink.g,ink.b)));  // scale instead of clipping, so gold stays gold
-  // Lighter gaps between the rows of characters where the picture is bright.
-  o=vec4(mix(m.rgb*mix(.72,.93,smoothstep(.30,.52,dot(m.rgb,vec3(.3,.55,.15)))),ink,g),1);
+  vec2 p=vec2(gl_FragCoord.x,H-gl_FragCoord.y); ivec2 c=ivec2(p/cell), at=ivec2(c.x,int(grid.y)-1-c.y);
+  vec4 m=texelFetch(A,at,0);
+  // Letters sit a pixel up or down, so rows never form stripes.
+  ivec2 q=ivec2(mod(p,cell)); q.y+=int(h1(uint(c.x)*7919u+uint(c.y)*104729u+11u)*3.)-1;
+  float g=q.y<0||q.y>=int(cell.y)?0.:texelFetch(F,q+ivec2(int(m.a*255.+.5)*int(cell.x),0),0).r;
+  o=vec4(mix(texelFetch(C,at,0).rgb,m.rgb,g),1);
 }`;
 
 // Asking for a status waits for the compiler, so all programs are started first and checked once the tree is grown.
@@ -506,11 +526,16 @@ for (const p of Object.values(P)) p.check();
 
 /* ---------- targets and glyph atlas ---------- */
 const target = () => ({t: gl.createTexture(), f: gl.createFramebuffer()});
-const scene = target(), lit = target(), cells = target(), font = gl.createTexture();
+const scene = target(), lit = target(), cells = {...target(), dark: gl.createTexture()}, font = gl.createTexture();
 function size(o, w, h, filter) {
-  gl.bindTexture(gl.TEXTURE_2D, o.t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-  for (const [k, v] of [['MIN_FILTER',filter],['MAG_FILTER',filter],['WRAP_S',gl.CLAMP_TO_EDGE],['WRAP_T',gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, gl['TEXTURE_'+k], v);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, o.f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, o.t, 0);
+  const all = o.dark ? [o.t, o.dark] : [o.t];
+  gl.bindFramebuffer(gl.FRAMEBUFFER, o.f);
+  all.forEach((t, i) => {
+    gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    for (const [k, v] of [['MIN_FILTER',filter],['MAG_FILTER',filter],['WRAP_S',gl.CLAMP_TO_EDGE],['WRAP_T',gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, gl['TEXTURE_'+k], v);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, t, 0);
+  });
+  gl.drawBuffers(all.map((_, i) => gl.COLOR_ATTACHMENT0 + i));
 }
 let W, H, cw, ch, cols, rows, G0, G1, dense, blades;
 function resize() {
@@ -575,7 +600,8 @@ function render(t) {
   use(P.match); gl.uniform2f(P.match.u('grid'), cols, rows); gl.uniform1f(P.match.u('dense'), dense); gl.uniform4fv(P.match.u('G0'), G0); gl.uniform4fv(P.match.u('G1'), G1); quad();
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.bindTexture(gl.TEXTURE_2D, cells.t);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, font);
-  use(P.draw); gl.uniform1i(P.draw.u('F'), 1); gl.uniform2f(P.draw.u('grid'), cols, rows); gl.uniform2f(P.draw.u('cell'), cw, ch); gl.uniform1f(P.draw.u('H'), H); quad();
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, cells.dark);
+  use(P.draw); gl.uniform1i(P.draw.u('F'), 1); gl.uniform1i(P.draw.u('C'), 2); gl.uniform2f(P.draw.u('grid'), cols, rows); gl.uniform2f(P.draw.u('cell'), cw, ch); gl.uniform1f(P.draw.u('H'), H); quad();
   gl.activeTexture(gl.TEXTURE0);
 }
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -593,7 +619,7 @@ function frame(now) {
 function wake() { if (!queued) { queued = true; requestAnimationFrame(frame); } }
 function toggle() { playing = !playing; wake(); }
 cv.addEventListener('click', toggle);
-addEventListener('keydown', e => { if (e.code === 'Space' && !e.repeat && e.target.tagName !== 'BUTTON') { e.preventDefault(); toggle(); } });
+addEventListener('keydown', e => { if (e.code === 'Space' && !e.repeat && !e.target.closest('button,summary,input')) { e.preventDefault(); toggle(); } });
 function choice(id, pick) {
   const bs = [...document.querySelectorAll(`#${id} button`)];
   bs.forEach((b, i) => b.addEventListener('click', () => { bs.forEach(o => o.setAttribute('aria-pressed', o === b)); pick(i); wake(); }));
@@ -602,5 +628,30 @@ choice('time', i => { if (i && !goal) nightTime = 0; goal = i; });
 choice('season', i => seasonGoal = i);
 new ResizeObserver(() => { resize(); render(t); }).observe(cv);
 resize(); render(t); wake();
+
+/* ---------- music: YouTube's own player, in this tab only ---------- */
+// The video id in a pasted link, or undefined. Only the id is used, so nothing else in the link reaches the page.
+function videoId(link) {
+  link = link.trim(); if (!/^https?:/i.test(link)) link = 'https://' + link;
+  if (!URL.canParse(link)) return;
+  const u = new URL(link), host = u.hostname.replace(/^(www|m|music)\./, '');
+  const id = host === 'youtu.be' ? u.pathname.split('/')[1] : host === 'youtube.com' ? u.searchParams.get('v') ?? u.pathname.match(/^\/(?:shorts|live|embed)\/([^/]+)/)?.[1] : '';
+  return id?.match(/^[\w-]{11}$/)?.[0];
+}
+console.assert(['https://www.youtube.com/watch?v=aaaaaaaaaaa&list=x', 'youtu.be/aaaaaaaaaaa?si=x', 'https://music.youtube.com/watch?v=aaaaaaaaaaa', 'https://m.youtube.com/shorts/aaaaaaaaaaa'].every(videoId)
+  && !['', 'hello', 'https://youtube.com/@someone', 'https://evil.com/watch?v=aaaaaaaaaaa', 'https://youtu.be/aaaaaaaaaa"'].some(videoId), 'videoId misreads links');
+const form = document.querySelector('form'), player = document.getElementById('player');
+function stop() { player.querySelector('iframe')?.remove(); player.hidden = true; }
+form.addEventListener('submit', e => {
+  e.preventDefault();
+  const id = videoId(form.elements.song.value), say = form.querySelector('output');
+  if (!id) { say.value = 'That is not a link to a YouTube video. Open the video, choose Share, then Copy link.'; return; }
+  say.value = ''; stop();
+  const f = document.createElement('iframe');
+  f.title = 'YouTube player'; f.allow = 'autoplay; encrypted-media; picture-in-picture'; f.referrerPolicy = 'strict-origin-when-cross-origin';
+  f.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&playsinline=1`;
+  player.prepend(f); player.hidden = false; form.parentElement.open = false;
+});
+player.querySelector('button').addEventListener('click', () => { stop(); document.querySelector('summary').focus(); });
 </script>
 </html>
