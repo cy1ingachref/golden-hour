@@ -23,10 +23,15 @@ button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 const cv = document.querySelector('canvas'), gl = cv.getContext('webgl2', {antialias:false, alpha:false});
 if (!gl) { document.body.innerHTML = '<p>This scene needs WebGL 2. Turn on hardware acceleration in your browser settings, then reload.</p>'; throw Error('WebGL 2 unavailable'); }
 
+// Phones and tablets get fewer samples per character, fewer but broader blades and leaves, and 30 frames a second.
+const lite = matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 600;
+const SX = lite ? 2 : 4, SY = lite ? 4 : 8;              // scene pixels per character
+
 /* ---------- shaders ---------- */
 // Scene space: x is centred and in units of screen height, y runs 0 (bottom) to 1 (top).
 const COMMON = `#version 300 es
 precision highp float; precision highp int;
+const float BROAD=${lite ? '1.5' : '1.'};
 uniform float T, asp, NI, NT; uniform vec4 SE;           // NT: seconds of night so far; SE: spring, summer, autumn, winter weights
  uniform vec2 res;                // NI: 0 day, 1 night
 float h1(uint n){ n=(n<<13)^n; n=n*(n*n*15731u+789221u)+1376312589u; return float(n&0x7fffffffu)/2147483647.; }
@@ -115,8 +120,8 @@ void main(){
   float patchy=noise(vec2(x*(9.-6.*d),d*9.));
   float y=ground(x,d), H=mix(.008,.115,d*d)*(.45+.8*r)*(.6+.7*patchy)*(1.-.60*SE.w);
   float g=gust(x,d), lean=(.18+.95*g+.10*sin(T*2.6+r*30.)*g+(r2-.5)*.7)*H;
-  float w=mix(.0008,.0034,d)*(.7+.6*r2);
-  float bloom=step(.95,r2)*step(.03,d)*SE.x; w*=1.+1.6*bloom+1.2*SE.w;
+  float w=mix(.0008,.0034,d)*(.7+.6*r2)*BROAD;
+  float bloom=step(.95,r2)*step(.03,d)*SE.x; w*=1.+1.6*bloom/(BROAD*BROAD)+1.2*SE.w;
   // Each blade is two stacked segments: 3 triangles from 5 points.
   int q=int[9](0,1,2,2,1,3,2,3,4)[k];
   float v=q<2?0.:q<4?.55:1.; float side=(q==0||q==2)?-1.:(q==4?0.:1.);
@@ -155,8 +160,10 @@ void main(){
   p.y+=b.w*(.006*sin(T*1.3+a.x*14.)*g+.003*g*sin(T*3.7+b.z*60.));
   p=vec2(tx,ground(tx,TREE)-.012)+p*S;
   vb=b; vb.x*=mix(1.,.72+.55*sin(T*2.3+b.z*70.)*g+.2*g,b.y);
+  // Clumps of blossom catch some sky light, so the shaded side keeps its shape.
+  if(b.y*SE.x>0.){ vec2 k=a.xy*vec2(17.,24.); vb.x+=SE.x*(1.-smoothstep(.2,.7,vb.x))*clamp(.04+.5*(noise(k)-noise(k+vec2(-.25,.6))),0.,.4); }
   gl_Position=vec4(p.x/asp*2.,p.y*2.-1.,0,1);
-  gl_PointSize=max(1.5,a.w*2.*S*res.y*(1.+.15*b.y*SE.w));
+  gl_PointSize=max(1.5/BROAD,a.w*2.*S*res.y*(1.+.15*b.y*SE.w));
   if(b.y>.5&&fract(b.z*13.7)<.955*SE.w+.18*SE.z) gl_Position=vec4(2,2,2,1);   // bare branches; the few leaves left carry snow
 }`;
 const TREE_F = COMMON + `flat in vec4 vb; flat in vec3 vl; out vec4 o;
@@ -223,7 +230,7 @@ const PAIR_F = COMMON + `in vec2 lp; out vec4 o;
   vec2 g=vec2(-.195,0), b=vec2(.195,0);
   // Outfits: spring pastels, summer coral dress and striped tee, autumn knit and plaid jacket, winter coats.
   float warm=SE.z+SE.w;
-  vec3 dress=SE.x*vec3(1.,.82,.40)+SE.y*vec3(.98,.40,.34)+SE.z*vec3(.60,.20,.12)+SE.w*vec3(.86,.12,.20);
+  vec3 dress=SE.x*vec3(1.35,1.40,1.65)+SE.y*vec3(.98,.40,.34)+SE.z*vec3(.60,.20,.12)+SE.w*vec3(.86,.12,.20);
   vec3 topG=mix(dress,vec3(.98,.66,.16),SE.z);
   float stripe=step(.5,fract(p.y*8.5)), plaid=max(step(.68,fract(p.x*9.)),step(.68,fract(p.y*9.)));
   vec3 hair=vec3(.42,.20,.09), skin=vec3(.90,.60,.42), shirt=SE.x*vec3(.52,.86,.62)+SE.y*mix(vec3(.96,.96,.94),vec3(.22,.44,.80),stripe)+SE.z*mix(vec3(.62,.24,.12),vec3(.24,.13,.10),plaid)+SE.w*vec3(.14,.30,.62), dark=vec3(.13,.085,.06), pants=SE.x*vec3(.62,.52,.38)+SE.y*vec3(.24,.27,.36)+SE.z*vec3(.24,.30,.46)+SE.w*vec3(.13,.13,.17);
@@ -267,7 +274,7 @@ const PAIR_F = COMMON + `in vec2 lp; out vec4 o;
   PART(C(q,ng+vec2(-.05+.10*her,.08),ng+vec2(-.07+.12*sway,-.20),.060,.030),hair)
   PART(E(HG,ng+vec2(0,.205),vec2(.112,.128)),hair)
   // seasonal extras; each grows in with its season
-  if(SE.x>.05) for(int i=0;i<5;i++){ float f=float(i)-2.; PART(E(HG,ng+vec2(f*.047,.268-.007*f*f),vec2(.030)*SE.x),(i%2==0?vec3(1.,.55,.70):vec3(1.,.98,.90))) }   // flower crown
+  if(SE.x>.05) for(int i=0;i<3;i++){ float f=float(i)-2.; PART(E(HG,ng+vec2(f*.047,.268-.007*f*f),vec2(.030)*SE.x),vec3(1.,.42,.62)) }   // flowers in her hair, none where the heads meet
   if(SE.y>.05) PART(max(E(HB,nb+vec2(0,.245),vec2(.122,.130)*SE.y),nb.y+.225-HB.y),vec3(.95,.30,.24))                             // cap
   if(warm>.05){ vec3 wrapB=mix(vec3(.95,.70,.22),vec3(.95,.30,.22),SE.w), wrapG=mix(vec3(.30,.48,.44),vec3(.98,.90,.72),SE.w);        // scarves
     PART(C(q,nb+vec2(.045,.03),nb+vec2(.085+.05*sway,-.17),.034*warm,.030*warm),wrapB)
@@ -397,24 +404,22 @@ void main(){
   ivec2 q=ivec2(mod(p,cell)); q.x+=int(m.a*255.+.5)*int(cell.x);
   float g=texelFetch(F,q,0).r;
   vec3 ink=m.rgb*1.28+.02; ink/=max(1.,max(ink.r,max(ink.g,ink.b)));  // scale instead of clipping, so gold stays gold
-  o=vec4(mix(m.rgb*mix(.70,.95,smoothstep(.55,.95,m.b)*step(.8,m.r)),ink,g),1);
+  // Lighter gaps between the rows of characters where the picture is bright.
+  o=vec4(mix(m.rgb*mix(.72,.93,smoothstep(.30,.52,dot(m.rgb,vec3(.3,.55,.15)))),ink,g),1);
 }`;
 
+// Asking for a status waits for the compiler, so all programs are started first and checked once the tree is grown.
 function program(v, f) {
-  const p = gl.createProgram();
-  for (const [t, s] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
-    const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o);
-    if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(o));
-    gl.attachShader(p, o);
-  }
+  const p = gl.createProgram(), shaders = [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]].map(([t, s]) => {
+    const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); gl.attachShader(p, o); return o; });
   gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
-  const at = {}; return {p, u: n => at[n] ??= gl.getUniformLocation(p, n)};
+  const check = () => { if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(shaders.map(o => gl.getShaderInfoLog(o)).join('') || gl.getProgramInfoLog(p)); };
+  const at = {}; return {p, check, u: n => at[n] ??= gl.getUniformLocation(p, n)};
 }
 const P = {sky:program(QUAD,SKY), grass:program(GRASS_V,GRASS_F), tree:program(TREE_V,TREE_F), rays:program(QUAD,RAYS), match:program(QUAD,MATCH), draw:program(QUAD,DRAW), bird:program(BIRD_V,BIRD_F), pair:program(PAIR_V,PAIR_F), drift:program(DRIFT_V,DRIFT_F), snowman:program(SNOWMAN_V,SNOWMAN_F), bulb:program(BULB_V,BULB_F)};
 
 /* ---------- tree: grown once, lit once, swayed on the GPU ---------- */
-const {data: treeData, count: treeCount} = (() => {
+const [bareTree, leafyTree] = (() => {
   let seed = 10; const R = () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t ^= t + Math.imul(t ^ t >>> 7, 61 | t); return ((t ^ t >>> 14) >>> 0) / 4294967296; };
   let pts = [];
   const N = () => (R() + R() + R() - 1.5) * 1.15, nrm = v => { const l = Math.hypot(...v); return v.map(a => a / l); };
@@ -468,23 +473,34 @@ const {data: treeData, count: treeCount} = (() => {
   for (const [x, z] of [[-1,.35],[-.55,.9],[.35,1],[1,.45],[.8,-.4]]) limb([x*.030,.026,z*.030], nrm([x,-.32,z]), .085+R()*.04, .024, .005, 1, .05, 0); // surface roots
   // Sunlight reaching each point: march through a coarse leaf-density grid toward the sun.
   pts = pts.filter(q => q.p[1] > under(q.p[0]) - .03 + .02 * Math.sin(q.p[0] * 40) || (!q.leaf && q.flex < .3));
-  const G = new Map(), key = p => ((Math.floor(p[0]/.03)+64)*128 + Math.floor(p[1]/.03)+64)*128 + Math.floor(p[2]/.03)+64;
-  for (const q of pts) if (q.leaf) { const k = key(q.p); G.set(k, (G.get(k) || 0) + 1); }
+  const G = new Uint16Array(128 ** 3), key = (x, y, z) => ((Math.floor(x/.03)+64)*128 + Math.floor(y/.03)+64)*128 + Math.floor(z/.03)+64;
+  for (const q of pts) if (q.leaf) G[key(...q.p)]++;
+  // Walk from the front to the back. Leaves buried behind several others are dropped, and twigs buried the same way are
+  // marked: they only show in winter. This comes before the lighting, so nothing unseen gets lit.
+  const layers = Array.from({length: 2048}, () => []), front = new Map(), bin = lite ? .012 : .006, most = lite ? 6 : 5;
+  for (const q of pts) layers[Math.max(0, Math.min(2047, (q.p[2] + 1) * 1024 | 0))].push(q);
+  let twig = 0;
+  pts = layers.reverse().flat().filter(q => {
+    const k = Math.floor(q.p[0]/bin)*4096 + Math.floor(q.p[1]/bin), n = front.get(k) || 0; q.buried = n >= most;
+    if (!q.leaf) return !lite || q.flex < .3 || twig++ % 3 === 0;
+    front.set(k, n + 1); if (lite) q.r *= 1.5; return !q.buried; }).reverse();
   const L = nrm([-.80, .10, -.42]);
   for (const q of pts) {
-    let sum = 0; const jit = R() - .5; for (let i = 1; i < 14; i++) sum += G.get(key(q.p.map((a, k) => a + L[k] * .03 * (i + jit) + (R() - .5) * .03))) || 0;
+    const [x, y, z] = q.p, jit = R() - .5, off = () => (R() - .5) * .03; let sum = 0;
+    for (let i = 1; i < 14; i++) { const s = .03 * (i + jit); sum += G[key(x + L[0]*s + off(), y + L[1]*s + off(), z + L[2]*s + off())] || 0; }
     const through = Math.exp(-sum * .0075);
     q.light = q.leaf ? through * (.50 + .55 * Math.max(0, q.o[0]*L[0]+q.o[1]*.6+q.o[2]*L[2])) + .12 * Math.max(0, q.o[1]) + .06 : .12 + .85 * through;
   }
-  pts.sort((a, b) => a.p[2] - b.p[2]);
-  // Drop leaves already buried behind several others; branches stay, since winter reveals them.
-  const front = new Map();
-  pts = pts.reverse().filter(q => { if (!q.leaf) return true; const k = Math.floor(q.p[0]/.006)*4096 + Math.floor(q.p[1]/.006), n = front.get(k) || 0; front.set(k, n + 1); return n < 5; }).reverse();
-  return {count: pts.length, data: new Float32Array(pts.flatMap(q => [...q.p, q.r, q.light, q.leaf, q.id, q.flex]))};
+  return [pts, pts.filter(q => !q.buried)].map(list => {
+    const data = new Float32Array(list.length * 8); list.forEach((q, i) => data.set([...q.p, q.r, q.light, q.leaf, q.id, q.flex], i * 8));
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    for (const i of [0, 1]) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 32, i * 16); }
+    return {vao, count: list.length};
+  });
 })();
-const treeVAO = gl.createVertexArray(), emptyVAO = gl.createVertexArray();
-gl.bindVertexArray(treeVAO); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, treeData, gl.STATIC_DRAW);
-for (const i of [0, 1]) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 32, i * 16); }
+const emptyVAO = gl.createVertexArray();
+for (const p of Object.values(P)) p.check();
 
 /* ---------- targets and glyph atlas ---------- */
 const target = () => ({t: gl.createTexture(), f: gl.createFramebuffer()});
@@ -494,13 +510,14 @@ function size(o, w, h, filter) {
   for (const [k, v] of [['MIN_FILTER',filter],['MAG_FILTER',filter],['WRAP_S',gl.CLAMP_TO_EDGE],['WRAP_T',gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, gl['TEXTURE_'+k], v);
   gl.bindFramebuffer(gl.FRAMEBUFFER, o.f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, o.t, 0);
 }
-let W, H, cw, ch, cols, rows, G0, G1, dense;
+let W, H, cw, ch, cols, rows, G0, G1, dense, blades;
 function resize() {
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = Math.min(window.devicePixelRatio || 1, lite ? 2 : 9);
   W = cv.width = Math.max(1, Math.round(cv.clientWidth * dpr)); H = cv.height = Math.max(1, Math.round(cv.clientHeight * dpr));
   cw = Math.max(5, Math.round(4 * dpr)); ch = Math.round(cw * 1.75);
   cols = Math.ceil(W / cw); rows = Math.ceil(H / ch);
-  size(scene, cols*4, rows*8, gl.LINEAR); size(lit, cols*4, rows*8, gl.LINEAR); size(cells, cols, rows, gl.NEAREST);
+  blades = Math.round(60000 * Math.min(1, (W/H + .2) / 1.98) * (lite ? .8 : 1));   // same density on narrow screens
+  size(scene, cols*SX, rows*SY, gl.LINEAR); size(lit, cols*SX, rows*SY, gl.LINEAR); size(cells, cols, rows, gl.NEAREST);
 
   const c = document.createElement('canvas'); c.width = cw * 95; c.height = ch;
   const x = c.getContext('2d', {willReadFrequently:true}), face = 'Consolas,Menlo,"DejaVu Sans Mono",monospace';
@@ -524,10 +541,10 @@ function resize() {
 }
 
 /* ---------- frame ---------- */
-const BLADES = 60000, atDepth = d => Math.round(BLADES * d ** (1/1.25)), SEATED = atDepth(.05), TREE = atDepth(.20); // grass index at SEAT and TREE depth
 function render(t) {
+  const atDepth = d => Math.round(blades * d ** (1/1.25)), SEATED = atDepth(.05), TREE = atDepth(.20); // grass index at SEAT and TREE depth
   const sum = season.reduce((a, b) => a + b), mix = season.map(v => v / sum);
-  const sw = cols*4, sh = rows*8, asp = cols*cw / (rows*ch);
+  const sw = cols*SX, sh = rows*SY, asp = cols*cw / (rows*ch);
   const use = p => { gl.useProgram(p.p); gl.uniform1f(p.u('T'), t); gl.uniform1f(p.u('asp'), asp); gl.uniform1f(p.u('NI'), night*night*(3-2*night)); gl.uniform1f(p.u('NT'), nightTime); gl.uniform4fv(p.u('SE'), mix); gl.uniform2f(p.u('res'), sw, sh); return p; };
   const quad = () => gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f); gl.viewport(0, 0, sw, sh);
@@ -535,13 +552,14 @@ function render(t) {
   use(P.bird); gl.drawArrays(gl.TRIANGLES, 0, 14*12);
   // Back to front: far grass, couple, grass up to the tree, tree, near grass, drifting petals or snow.
   const grass = (a, b) => { gl.bindVertexArray(emptyVAO); gl.useProgram(P.grass.p); gl.drawArrays(gl.TRIANGLES, a*9, (b-a)*9); };
-  use(P.grass); gl.uniform1f(P.grass.u('N'), BLADES);
+  use(P.grass); gl.uniform1f(P.grass.u('N'), blades);
   grass(0, SEATED);
   use(P.pair); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   grass(SEATED, TREE);
   use(P.snowman); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-  gl.bindVertexArray(treeVAO); use(P.tree); gl.drawArrays(gl.POINTS, 0, treeCount);
-  grass(TREE, BLADES);
+  const tree = season[3] ? bareTree : leafyTree;
+  gl.bindVertexArray(tree.vao); use(P.tree); gl.drawArrays(gl.POINTS, 0, tree.count);
+  grass(TREE, blades);
   if (night) { // halos tint what is behind them; stored alpha stays untouched because the light shafts read it
     gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
     use(P.bulb); gl.uniform1f(P.bulb.u('GLOW'), 1); gl.drawArrays(gl.POINTS, 900, 30); gl.disable(gl.BLEND);
@@ -562,7 +580,8 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let t = 20, last = 0, playing = !calm, night = 0, goal = 0, nightTime = 0, season = [0,1,0,0], seasonGoal = 1, queued = false;
 function frame(now) {
   queued = false;
-  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (lite && now - last < 30) return wake();
+  const dt = Math.min(.1, (now - last) / 1000); last = now;
   if (playing) { t += dt; if (goal) nightTime += dt; }
   night = calm ? goal : goal > night ? Math.min(goal, night + dt/4) : Math.max(goal, night - dt/4);
   season = season.map((v, i) => { const to = +(i === seasonGoal); return calm ? to : to > v ? Math.min(to, v + dt/3) : Math.max(to, v - dt/3); });
