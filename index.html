@@ -41,17 +41,18 @@ float noise(vec2 p){ vec2 i=floor(p),f=p-i; f=f*f*(3.-2.*f);
 float fbm(vec2 p){ float s=0.,a=.5; for(int i=0;i<5;i++){ s+=a*noise(p); p=p*2.03+7.1; a*=.5; } return s; }
 // Overexposed light fades to warm cream instead of clipping to yellow.
 vec3 expose(vec3 c){ float m=max(1.,max(c.r,max(c.g,c.b))); return mix(c/m,vec3(1.,.95,.80),1.-exp((1.-m)*2.4)); }
-float fit(){ return min(1.,.18+asp*.66); }               // shrink the subjects on narrow screens
+float zoom(){ return mix(.66,1.,smoothstep(.45,1.1,asp)); } // step back on upright phones, so the whole tree fits
+float fit(){ return min(1.,.18+asp*.66)*zoom(); }        // shrink the subjects on narrow screens
 float scl(){ return 1.08*fit(); }
-float treeX(){ return min(.30*min(asp,1.8)/1.6,asp*.5-.40*fit()); }
-vec2 sun(){ return vec2(max(treeX()-.62*fit(),.07-asp*.5), mix(.435,.17,NI)); }
+float treeX(){ return min(.30*min(asp,1.8)/1.6,asp*.5-(.40+.50*(1.-zoom()))*fit()); }
+vec2 sun(){ return vec2(max(treeX()-.62*fit(),.07-asp*.5), mix(.435-.12*(1.-zoom()),.17,NI)); }
 vec2 moon(){ return vec2(max(treeX()-1.02*fit(),.10-asp*.5), mix(.20,.64,NI)); }
 vec2 source(){ return NI<.5?sun():moon(); }              // whichever is up casts the light shafts
-float crest(float x){ float d=x-treeX(); return .29-.10*d*d-.05*smoothstep(0.,1.1,-d)+.005*sin(x*9.+1.); }
+float crest(float x){ float d=x-treeX(); return .29+.16*(1.-zoom())-.10*d*d-.05*smoothstep(0.,1.1,-d)+.005*sin(x*9.+1.); }
 float ground(float x,float d){ return mix(crest(x),-.10,d); }
 const float SEAT=.05, TREE=.20;                          // depth on the hill: the couple sits just beyond the tree
-float seatX(){ return treeX()-.255*fit()-.075*(1.-fit()); }
-float seatU(){ return .190*max(fit(),.54); }
+float seatX(){ return treeX()-.255*fit()-.075*(zoom()-fit()); }
+float seatU(){ return .190*max(fit(),.54*zoom()); }
 // A shooting star every 13 s of night; the couple take turns pointing at it.
 float starAge(){ return mod(NT,13.)-3.; }
 float starTurn(){ return mod(floor(NT/13.),2.); }
@@ -101,7 +102,7 @@ void main(){
   c=mix(c,k,NI);
   float a=1.;
   for(int i=0;i<4;i++){ float f=float(i);
-    float h=.405-f*.036+(fbm(vec2(p.x*(2.2+f*1.3)+f*9.,f))-.5)*(.13-f*.015)+ (i==3?.012*noise(vec2(p.x*70.,1.)):0.);
+    float h=.405-.12*(1.-zoom())-f*.036+(fbm(vec2(p.x*(2.2+f*1.3)+f*9.,f))-.5)*(.13-f*.015)+ (i==3?.012*noise(vec2(p.x*70.,1.)):0.);
     if(y<h){ vec3 r=mix(vec3(.74,.43,.27),vec3(.15,.15,.09),(f+.4)/3.6);
       r=r*(SE.x*vec3(.95,1.08,1.)+SE.y+SE.z*vec3(1.18,.85,.7)+SE.w)+SE.w*vec3(.26,.24,.30)*(.6+.8*noise(p*vec2(30.,60.)));
       r+=vec3(.85,.42,.10)*exp(-d*3.4)*(.62-f*.12);
@@ -118,7 +119,7 @@ void main(){
   float id=float(gl_VertexID/9)/N, d=pow(id,1.25);         // 0 at the crest, 1 at the viewer
   float x=(h1(b+1u)-.5)*(asp+.2), r=h1(b+2u), r2=h1(b+3u);
   float patchy=noise(vec2(x*(9.-6.*d),d*9.));
-  float y=ground(x,d), H=mix(.008,.115,d*d)*(.45+.8*r)*(.6+.7*patchy)*(1.-.60*SE.w);
+  float y=ground(x,d), H=mix(.008,.115,d*d)*zoom()*(.45+.8*r)*(.6+.7*patchy)*(1.-.60*SE.w);
   float g=gust(x,d), lean=(.18+.95*g+.10*sin(T*2.6+r*30.)*g+(r2-.5)*.7)*H;
   float w=mix(.0008,.0034,d)*(.7+.6*r2)*BROAD;
   float bloom=step(.95,r2)*step(.03,d)*SE.x; w*=1.+1.6*bloom/(BROAD*BROAD)+1.2*SE.w;
@@ -180,6 +181,7 @@ void main(){
     c*=.75+.5*fract(vb.z*7.);
     o=vec4(dusk(c,.15)+(c*.8+md*.35)*vl,0);
   } else { if(dot(q,q)>1.) discard;
+    vec2 at=gl_FragCoord.xy/res; if(BROAD>1.&&at.y<ground((at.x-.5)*asp,TREE)-mix(.06,.012,SE.w)*scl()) discard;   // trim the foot of the trunk: grass on phones is too sparse to hide it
     // bark: furrows run along the limb (vb.z is distance along it), broken up by cross cracks
     float along=vb.z*34., ang=asin(clamp(q.x,-1.,1.))*2.6;
     float ridge=noise(vec2(ang*2.4+.8*noise(vec2(along*.5,3.)),along*.45))*.65+noise(vec2(ang*6.,along*1.7))*.35;
@@ -319,7 +321,7 @@ const BULB_F = COMMON + `flat in vec4 vc; out vec4 o; void main(){ vec2 q=gl_Poi
 // Winter only: a snowman.
 const SNOWMAN_V = COMMON + `out vec2 lp; void main(){
   lp=vec2(gl_VertexID&1,gl_VertexID>>1)*vec2(1.4,1.55)-vec2(.7,.06);
-  float x=fit()<.7?asp*.5-.065:seatX()-.62*fit(); vec2 p=vec2(x,ground(x,TREE))+lp*.165*max(fit(),.54);
+  float x=fit()<.7?asp*.5-.065:seatX()-.62*fit(); vec2 p=vec2(x,ground(x,TREE))+lp*.165*max(fit(),.54*zoom());
   gl_Position=SE.w>.3?vec4(p.x/asp*2.,p.y*2.-1.,0,1):vec4(2,2,2,1); }`;
 const SNOWMAN_F = COMMON + `in vec2 lp; out vec4 o;
 `+SHAPES+`void main(){
@@ -514,7 +516,7 @@ let W, H, cw, ch, cols, rows, G0, G1, dense, blades;
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, lite ? 2 : 9);
   W = cv.width = Math.max(1, Math.round(cv.clientWidth * dpr)); H = cv.height = Math.max(1, Math.round(cv.clientHeight * dpr));
-  cw = Math.max(5, Math.round(4 * dpr)); ch = Math.round(cw * 1.75);
+  cw = Math.max(5, Math.round((lite && W < H ? 3 : 4) * dpr)); ch = Math.round(cw * 1.75);   // finer characters where the scene is small
   cols = Math.ceil(W / cw); rows = Math.ceil(H / ch);
   blades = Math.round(60000 * Math.min(1, (W/H + .2) / 1.98) * (lite ? .8 : 1));   // same density on narrow screens
   size(scene, cols*SX, rows*SY, gl.LINEAR); size(lit, cols*SX, rows*SY, gl.LINEAR); size(cells, cols, rows, gl.NEAREST);
