@@ -1,0 +1,553 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Golden hour on the hill</title>
+<style>
+html,body{margin:0;height:100%;background:#1b140c;overflow:hidden}
+canvas{display:block;width:100vw;height:100dvh}
+p{color:#f3c98a;font:16px/1.5 Consolas,monospace;padding:24px;max-width:60ch}
+nav{position:fixed;right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px;max-width:calc(100vw - 32px)}
+fieldset{margin:0;padding:0;border:0;display:flex;min-width:0}
+button{font:15px/1 Consolas,Menlo,monospace;min-height:44px;padding:0 14px;border:1px solid #ffe2b0;background:#1b140ccc;color:#ffe9c9;cursor:pointer}
+button+button{border-left:0}
+button[aria-pressed=true]{background:#ffe2b0;color:#1b140c}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+</style>
+<canvas role="img" aria-label="Animated ASCII art: a boy and a girl sit under a big tree on a hill, watching the sunset by day and the moon, shooting stars and northern lights by night. Birds pass by, and the seasons can be changed; winter brings a snowman. Press space or click to pause."></canvas>
+<nav aria-label="Scene">
+<fieldset id="season" aria-label="Season"><button type="button" aria-pressed="false">Spring</button><button type="button" aria-pressed="true">Summer</button><button type="button" aria-pressed="false">Autumn</button><button type="button" aria-pressed="false">Winter</button></fieldset>
+<fieldset id="time" aria-label="Time of day"><button type="button" aria-pressed="true">Day</button><button type="button" aria-pressed="false">Night</button></fieldset>
+</nav>
+<script>
+const cv = document.querySelector('canvas'), gl = cv.getContext('webgl2', {antialias:false, alpha:false});
+if (!gl) { document.body.innerHTML = '<p>This scene needs WebGL 2. Turn on hardware acceleration in your browser settings, then reload.</p>'; throw Error('WebGL 2 unavailable'); }
+
+/* ---------- shaders ---------- */
+// Scene space: x is centred and in units of screen height, y runs 0 (bottom) to 1 (top).
+const COMMON = `#version 300 es
+precision highp float; precision highp int;
+uniform float T, asp, NI, NT; uniform vec4 SE;           // NT: seconds of night so far; SE: spring, summer, autumn, winter weights
+ uniform vec2 res;                // NI: 0 day, 1 night
+float h1(uint n){ n=(n<<13)^n; n=n*(n*n*15731u+789221u)+1376312589u; return float(n&0x7fffffffu)/2147483647.; }
+float h2(vec2 p){ ivec2 i=ivec2(p); return h1(uint(i.x+4096)*1597u+uint(i.y+4096)*51749u); }
+float noise(vec2 p){ vec2 i=floor(p),f=p-i; f=f*f*(3.-2.*f);
+  return mix(mix(h2(i),h2(i+vec2(1,0)),f.x),mix(h2(i+vec2(0,1)),h2(i+1.),f.x),f.y); }
+float fbm(vec2 p){ float s=0.,a=.5; for(int i=0;i<5;i++){ s+=a*noise(p); p=p*2.03+7.1; a*=.5; } return s; }
+// Overexposed light fades to warm cream instead of clipping to yellow.
+vec3 expose(vec3 c){ float m=max(1.,max(c.r,max(c.g,c.b))); return mix(c/m,vec3(1.,.95,.80),1.-exp((1.-m)*2.4)); }
+float fit(){ return min(1.,.18+asp*.66); }               // shrink the subjects on narrow screens
+float scl(){ return 1.08*fit(); }
+float treeX(){ return min(.30*min(asp,1.8)/1.6,asp*.5-.40*fit()); }
+vec2 sun(){ return vec2(max(treeX()-.62*fit(),.07-asp*.5), mix(.435,.17,NI)); }
+vec2 moon(){ return vec2(max(treeX()-1.02*fit(),.10-asp*.5), mix(.20,.64,NI)); }
+vec2 source(){ return NI<.5?sun():moon(); }              // whichever is up casts the light shafts
+float crest(float x){ float d=x-treeX(); return .29-.10*d*d-.05*smoothstep(0.,1.1,-d)+.005*sin(x*9.+1.); }
+float ground(float x,float d){ return mix(crest(x),-.10,d); }
+const float SEAT=.05, TREE=.20;                          // depth on the hill: the couple sits just beyond the tree
+float seatX(){ return treeX()-.255*fit()-.075*(1.-fit()); }
+float seatU(){ return .190*max(fit(),.54); }
+// A shooting star every 13 s of night; the couple take turns pointing at it.
+float starAge(){ return mod(NT,13.)-3.; }
+float starTurn(){ return mod(floor(NT/13.),2.); }
+vec2 starAt(float u){ float k=h1(uint(NT/13.)+77u); return vec2(max(treeX()-.70*fit(),.42*fit()-asp*.5)-.07*k*fit(),.93-.03*k)+vec2(-.50,-.23)*fit()*u; }
+float aurora(){ float a=mod(NT,60.); return NI*smoothstep(15.,21.,a)*(1.-smoothstep(42.,50.,a)); }
+vec3 dusk(vec3 c,float keep){ return mix(c,dot(c,vec3(.35,.5,.15))*vec3(.46,.72,1.12)*(1.-keep)+c*keep*.6,NI); }
+float gust(float x,float d){ return noise(vec2(x*2.2-T*.42,d*2.+T*.05))*.75+noise(vec2(x*6.-T*.9,d*5.))*.25; }
+`;
+const QUAD = COMMON + `void main(){ gl_Position=vec4(vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.,0,1); }`;
+
+const SKY = COMMON + `out vec4 o;
+void main(){
+  vec2 u=gl_FragCoord.xy/res, p=vec2((u.x-.5)*asp,u.y), s=sun();
+  float d=length(p-s), y=p.y;
+  vec3 c=mix(vec3(.95,.50,.20),vec3(.82,.53,.40),smoothstep(.38,.62,y));
+  c=mix(c,vec3(.33,.42,.53),smoothstep(.52,1.05,y+.10*(p.x-s.x)));
+  float cl=smoothstep(.50,.78,fbm(vec2(p.x*1.5-T*.006,y*6.5)+3.)+.10*smoothstep(.5,.9,y));
+  float lit=fbm(vec2(p.x*1.5-T*.006,y*6.5-.35)+3.);
+  c=mix(c,mix(vec3(1.,.70,.38),vec3(.50,.40,.43),smoothstep(.40,.72,lit)),cl*.75);
+  c+=vec3(1.,.50,.14)*exp(-d*2.8)*.42+vec3(1.,.66,.30)*exp(-d*13.)*.55;
+  c=mix(c,vec3(2.6,2.3,1.7),smoothstep(.036,.031,d));
+  vec2 mo=moon(); float dm=length(p-mo);
+  vec3 k=mix(vec3(.50,.70,.90),vec3(.20,.36,.66),smoothstep(.30,.62,y)); k=mix(k,vec3(.055,.11,.30),smoothstep(.50,1.05,y));
+  k+=vec3(.10,.13,.20)*smoothstep(.45,.8,fbm(vec2(p.x*1.6+y*1.8,(y-p.x*.5)*4.)+11.))*smoothstep(.45,.8,y);
+  for(int i=0;i<2;i++){ float z=i==0?34.:62.; vec2 g=p*z+float(i)*50., id=floor(g); float q=h2(id);
+    if(q>.80){ vec2 at=vec2(h2(id+91.),h2(id+37.))*.6+.2; float sz=(.05+.09*fract(q*57.))*z/34.;
+      k+=vec3(.85,.92,1.)*smoothstep(sz,sz*.3,length(g-id-at))*(.55+.45*sin(T*(1.+3.*fract(q*91.))+q*400.))*smoothstep(.36,.56,y)*1.1; } }
+  k=mix(k,vec3(.42,.55,.78),cl*.30);
+  float au=aurora();
+  if(au>0.) for(int i=0;i<3;i++){ float f=float(i), x=p.x*(1.2+f*.35)+f*3.1;
+    float w=y-(.50+f*.10+.09*sin(x*2.3+T*.13+f)+.10*(fbm(vec2(x*1.7-T*.05,f*5.+T*.03))-.5));
+    float ray=.35+.65*noise(vec2(x*26.+3.*sin(x*4.+T*.2),T*.35+f*9.)), fold=.35+.65*noise(vec2(x*2.6+T*.12,f+T*.06));
+    k+=mix(vec3(.10,1.,.50),vec3(.55,.25,.95),smoothstep(.05,.30,w))*smoothstep(-.012,.02,w)*exp(-max(w,0.)*7.5)*ray*fold*au*.85; }
+  k+=vec3(.42,.58,.85)*exp(-dm*6.)*.45;
+  float age=starAge(), u1=age/1.7;
+  if(u1>0.&&u1<1.){ vec2 hd=starAt(u1), dr=normalize(starAt(1.)-starAt(0.)), v=p-hd; float len=.26*fit()*smoothstep(0.,.3,u1), al=clamp(dot(v,-dr)/len,0.,1.), ds=length(v+dr*al*len);
+    float br=smoothstep(0.,.12,u1)*(1.-smoothstep(.7,1.,u1));
+    k+=vec3(.9,.96,1.)*br*(smoothstep(.0055*(1.-al)+.0012,.0,ds)*(1.-al)*1.6+exp(-length(v)*60.)*.9); }
+  float sea=smoothstep(.42,.66,fbm((p-mo)*26.+4.));
+  k=mix(k,mix(vec3(1.,.99,.92),vec3(.74,.79,.86),sea*.7),smoothstep(.052,.049,dm));
+  c=mix(c,k,NI);
+  float a=1.;
+  for(int i=0;i<4;i++){ float f=float(i);
+    float h=.405-f*.036+(fbm(vec2(p.x*(2.2+f*1.3)+f*9.,f))-.5)*(.13-f*.015)+ (i==3?.012*noise(vec2(p.x*70.,1.)):0.);
+    if(y<h){ vec3 r=mix(vec3(.74,.43,.27),vec3(.15,.15,.09),(f+.4)/3.6);
+      r=r*(SE.x*vec3(.95,1.08,1.)+SE.y+SE.z*vec3(1.18,.85,.7)+SE.w)+SE.w*vec3(.26,.24,.30)*(.6+.8*noise(p*vec2(30.,60.)));
+      r+=vec3(.85,.42,.10)*exp(-d*3.4)*(.62-f*.12);
+      c=mix(r,vec3(.90,.56,.27),smoothstep(0.,.09,h-y)*.34);
+      c=mix(c,mix(vec3(.36,.52,.74),vec3(.07,.13,.24),(f+.3)/3.4)+vec3(.10,.14,.20)*smoothstep(0.,.09,h-y)+SE.w*vec3(.10,.13,.18)+vec3(.0,.10,.05)*au,NI); a=.0; } }
+  float g=crest(p.x);
+  if(y<g){ c=mix(vec3(.34,.28,.07),vec3(.05,.065,.02),smoothstep(0.,.12,g-y)); c=mix(c,vec3(.80,.66,.62),SE.w); c=dusk(c,.1); a=0.; }
+  o=vec4(expose(c),a);
+}`;
+
+const GRASS_V = COMMON + `uniform float N; out vec3 vc;
+void main(){
+  uint b=uint(gl_VertexID/9)*4u; int k=gl_VertexID%9;
+  float id=float(gl_VertexID/9)/N, d=pow(id,1.25);         // 0 at the crest, 1 at the viewer
+  float x=(h1(b+1u)-.5)*(asp+.2), r=h1(b+2u), r2=h1(b+3u);
+  float patchy=noise(vec2(x*(9.-6.*d),d*9.));
+  float y=ground(x,d), H=mix(.008,.115,d*d)*(.45+.8*r)*(.6+.7*patchy)*(1.-.60*SE.w);
+  float g=gust(x,d), lean=(.18+.95*g+.10*sin(T*2.6+r*30.)*g+(r2-.5)*.7)*H;
+  float w=mix(.0008,.0034,d)*(.7+.6*r2);
+  float bloom=step(.95,r2)*step(.03,d)*SE.x; w*=1.+1.6*bloom+1.2*SE.w;
+  // Each blade is two stacked segments: 3 triangles from 5 points.
+  int q=int[9](0,1,2,2,1,3,2,3,4)[k];
+  float v=q<2?0.:q<4?.55:1.; float side=(q==0||q==2)?-1.:(q==4?0.:1.);
+  vec2 p=vec2(x+side*w*(1.-.35*v)+lean*v*v, y+H*v*(1.-.22*g*v));
+  float tx=treeX(), S=scl(), e=d-TREE;                       // long shadow thrown away from the sun
+  float cx=tx+e*.62*S;
+  float trunk=smoothstep(.10*S,.045*S,abs(x-cx))*smoothstep(-.02,.02,e);
+  float crown=smoothstep(1.,.55,length(vec2((x-tx-.18*S)/(.66*S),(d-.70)/.25))+.45*(noise(vec2(x*16.+T*.15,d*22.))-.5));
+  vec2 cs=vec2(x-seatX(),d-SEAT); float U=seatU();         // the couple's own shadow
+  float pair=smoothstep(1.,.45,length(vec2((cs.x-cs.y*.55-.02)/(U*.62),(cs.y-.13)/.17)));
+  float sh=max(max(trunk,crown),pair)*.85;
+  float near=exp(-abs(x-sun().x)*1.5);
+  vec3 root=vec3(.045,.06,.018), tip=mix(vec3(.68,.47,.11),vec3(1.35,.82,.24),near*.75+.45*g*g);
+  tip=mix(tip,vec3(.30,.34,.08),.55*r2*(1.-near*.5))*(.65+.6*patchy);
+  float light=(1.-sh)*mix(1.15,.80,d);
+  vc=mix(root,tip*light+root*.8,v*v*.9+.1*(1.-d));
+  vc=mix(vc,vec3(.85,.55,.20),.35*(1.-smoothstep(0.,.25,d))*(1.-sh));
+  vc*=SE.x*vec3(.72,1.12,.95)+SE.y*vec3(.92,1.02,.9)+SE.z*vec3(1.12,.76,.62)+SE.w;
+  vc=mix(vc,(r<.4?vec3(1.15,.55,.68):r<.7?vec3(1.2,1.1,1.):vec3(1.25,.9,.25))*(1.-sh*.7),bloom*step(.5,v));
+  vc=mix(vc,mix(vec3(.40,.42,.56),vec3(1.12,.86,.70),clamp(light*(.35+.5*patchy+.25*near)*(.7+.3*v),0.,1.)),SE.w);
+  vc=dusk(vc,.12)+vec3(0.,.07,.035)*aurora()*(1.-sh)*v;
+  gl_Position=vec4(p.x/asp*2.,p.y*2.-1.,0,1);
+}`;
+const GRASS_F = `#version 300 es
+precision highp float; in vec3 vc; out vec4 o; void main(){ o=vec4(vc,0); }`;
+
+const TREE_V = COMMON + `layout(location=0) in vec4 a; layout(location=1) in vec4 b; // xyz,radius | light,isLeaf,random,flex
+flat out vec4 vb;
+void main(){
+  float S=scl(), tx=treeX(), h=a.y/.62;
+  float g=gust(tx+a.x*S,a.y*.8);
+  vec2 p=a.xy;
+  p.x+=h*h*(.010*sin(T*.7)+.026*g) + b.w*(.020*(g-.4)+.0045*g*sin(T*3.1+b.z*40.));
+  p.y+=b.w*(.006*sin(T*1.3+a.x*14.)*g+.003*g*sin(T*3.7+b.z*60.));
+  p=vec2(tx,ground(tx,TREE)-.012)+p*S;
+  vb=b; vb.x*=mix(1.,.72+.55*sin(T*2.3+b.z*70.)*g+.2*g,b.y);
+  gl_Position=vec4(p.x/asp*2.,p.y*2.-1.,0,1);
+  gl_PointSize=max(1.5,a.w*2.*S*res.y*(1.+.15*b.y*SE.w));
+  if(b.y>.5&&fract(b.z*13.7)<.955*SE.w+.18*SE.z) gl_Position=vec4(2,2,2,1);   // bare branches; the few leaves left carry snow
+}`;
+const TREE_F = COMMON + `flat in vec4 vb; out vec4 o;
+void main(){
+  vec2 q=gl_PointCoord*2.-1.; q.y=-q.y;
+  if(vb.y>.5){ float t=vb.z*6.283; vec2 r=mat2(cos(t),sin(t),-sin(t),cos(t))*q; r.y*=1.7; if(dot(r,r)>1.) discard;
+    float l=clamp(vb.x,0.,1.3);
+    float h=fract(vb.z*31.);
+    vec3 lo=SE.x*vec3(.22,.11,.12)+SE.y*vec3(.036,.052,.018)+SE.z*vec3(.17,.050,.016)+SE.w*vec3(.40,.44,.58);
+    vec3 md=SE.x*vec3(.72,.43,.48)+SE.y*vec3(.21,.25,.055)+SE.z*mix(vec3(.74,.17,.04),vec3(.80,.40,.05),h)+SE.w*vec3(.78,.74,.80);
+    vec3 hi=SE.x*vec3(1.35,.88,.82)+SE.y*vec3(1.08,.76,.24)+SE.z*mix(vec3(1.35,.46,.10),vec3(1.40,.80,.16),h)+SE.w*vec3(1.25,1.02,.86);
+    vec3 c=mix(lo,md,smoothstep(0.,.45,l));
+    c=mix(c,hi,smoothstep(.35,1.1,l));
+    o=vec4(dusk(c*(.75+.5*fract(vb.z*7.)),.15),0);
+  } else { if(dot(q,q)>1.) discard;
+    // bark: furrows run along the limb (vb.z is distance along it), broken up by cross cracks
+    float along=vb.z*34., ang=asin(clamp(q.x,-1.,1.))*2.6;
+    float ridge=noise(vec2(ang*2.4+.8*noise(vec2(along*.5,3.)),along*.45))*.65+noise(vec2(ang*6.,along*1.7))*.35;
+    float bark=smoothstep(.28,.68,ridge), rim=smoothstep(.10,-.95,q.x+.35*(ridge-.5));
+    vec3 c=mix(vec3(.040,.030,.024),vec3(.20,.145,.100),bark)*(1.-.45*smoothstep(.0,1.,q.x));
+    c+=vec3(1.,.54,.20)*rim*vb.x*(.25+.75*bark)*.85;
+    c=mix(c,vec3(.92,.84,.84),SE.w*smoothstep(.25,.6,q.y)*step(.01,vb.w));
+    o=vec4(dusk(c,.1),0); }
+}`;
+
+const BIRD_V = COMMON + `void main(){
+  int i=gl_VertexID/12,k=gl_VertexID%12; float f=float(i), flock=floor(f/7.), m=mod(f,7.), r=h1(uint(i)+5u);
+  float span=asp+.7, way=flock<.5?1.:-1.;                   // two flocks, opposite directions
+  float u=mod(T*(.060+.012*flock)+flock*1.35*span+.45*span,span*1.9);
+  float arm=ceil(m*.5), wing=mod(m,2.)<.5?1.:-1.;           // loose V
+  float size=mix(.024,.033,r)*(1.-.25*flock)*max(fit(),.7);
+  vec2 c=vec2(way*(u-span*.5-arm*.075-r*.02), .66+.14*flock+arm*wing*.034+r*.010+.014*sin(T*.6+f)+.03*sin(u*2.+flock));
+  float glide=smoothstep(-.3,.5,sin(T*.5+f*1.7)), fl=sin(T*(8.+r*2.)+f*2.)*glide;
+  float sd=k<6?-1.:1.;
+  vec2 a=vec2(0,.10),b=vec2(sd*.55,.20+.42*fl),e=vec2(sd*1.15,.05+.75*sin(T*(8.+r*2.)+f*2.-.7)*glide),z=vec2(0,-.20),w=b-vec2(0,.24);
+  vec2 v=vec2[6](a,b,z,b,w,e)[k%6];
+  c+=v*size; gl_Position=vec4(c.x/asp*2.,c.y*2.-1.,0,1);
+}`;
+const BIRD_F = COMMON + `out vec4 o; void main(){ o=vec4(mix(vec3(.13,.08,.06),vec3(.05,.08,.16),NI),0); }`;
+
+// The couple, seen from behind. Local space: ground at y=0, seated shoulder height about .6.
+const PAIR_V = COMMON + `out vec2 lp; void main(){
+  lp=vec2(gl_VertexID&1,gl_VertexID>>1)*vec2(2.4,1.5)-vec2(1.2,.12);
+  float x=seatX(); vec2 p=vec2(x,ground(x,SEAT))+lp*seatU(); gl_Position=vec4(p.x/asp*2.,p.y*2.-1.,0,1); }`;
+const SHAPES = `float E(vec2 p,vec2 c,vec2 r){ p=(p-c)/r; return (length(p)-1.)*min(r.x,r.y); }
+float C(vec2 p,vec2 a,vec2 b,float ra,float rb){ vec2 d=b-a; float h=clamp(dot(p-a,d)/dot(d,d),0.,1.); return length(p-a-d*h)-mix(ra,rb,h); }
+vec2 turn(vec2 p,vec2 c,float a){ p-=c; return vec2(cos(a)*p.x-sin(a)*p.y,sin(a)*p.x+cos(a)*p.y)+c; }
+float hold(float t,float a,float b){ return smoothstep(a,a+1.8,t)*(1.-smoothstep(b,b+1.8,t)); }
+vec3 col; float hit=0.;
+void paint(float d,float dl,vec3 c){                       // dl: same shape sampled toward the light, >0 on the lit edge
+  if(d>0.) return; hit=1.;
+  col=dusk(c*mix(.42,.72,NI),.75)+mix(vec3(1.05,.62,.22),vec3(.42,.62,.95),NI)*(c*.6+.4)*smoothstep(-.035,.03,dl)*.95; }
+#define PART(D,COL) { vec2 q=p; float d=D; q=p+L; paint(d,D,COL); }
+`;
+const PAIR_F = COMMON + `in vec2 lp; out vec4 o;
+`+SHAPES+`void main(){
+  vec2 p=lp,L=vec2(-.045,.022);
+  // Every 20 s one leans in, the other answers, and their heads meet; who starts alternates.
+  float t=mod(T,20.), lead=hold(t,3.,12.5), reply=hold(t,5.2,12.), odd=mod(floor(T/20.),2.);
+  float age=starAge(), aim=smoothstep(.25,.75,age)*(1.-smoothstep(3.4,4.2,age))*NI, who=starTurn();
+  float her=mix(lead,reply,odd)*(1.-aim), him=mix(reply,lead,odd)*(1.-aim);
+  float sway=(gust(seatX(),.4)-.4), breath=.006*sin(T*1.5);
+  vec2 g=vec2(-.195,0), b=vec2(.195,0);
+  // Outfits: spring pastels, summer coral dress and striped tee, autumn knit and plaid jacket, winter coats.
+  float warm=SE.z+SE.w;
+  vec3 dress=SE.x*vec3(1.,.82,.40)+SE.y*vec3(.98,.40,.34)+SE.z*vec3(.60,.20,.12)+SE.w*vec3(.86,.12,.20);
+  vec3 topG=mix(dress,vec3(.98,.66,.16),SE.z);
+  float stripe=step(.5,fract(p.y*8.5)), plaid=max(step(.68,fract(p.x*9.)),step(.68,fract(p.y*9.)));
+  vec3 hair=vec3(.42,.20,.09), skin=vec3(.90,.60,.42), shirt=SE.x*vec3(.52,.86,.62)+SE.y*mix(vec3(.96,.96,.94),vec3(.22,.44,.80),stripe)+SE.z*mix(vec3(.62,.24,.12),vec3(.24,.13,.10),plaid)+SE.w*vec3(.14,.30,.62), dark=vec3(.13,.085,.06), pants=SE.x*vec3(.62,.52,.38)+SE.y*vec3(.24,.27,.36)+SE.z*vec3(.24,.30,.46)+SE.w*vec3(.13,.13,.17);
+  vec3 cuffB=mix(skin,shirt,warm), cuffG=mix(skin,topG,warm);   // long sleeves in the cold months
+  // seated legs and skirt
+  PART(E(q,b+vec2(.10,.07),vec2(.33,.13)),pants)
+  PART(E(q,b+vec2(.30,.17),vec2(.12,.15)),pants)
+  PART(E(q,g+vec2(-.10,.06),vec2(.40,.12)),dress)
+  // his outer arm props him up, hers rests in the grass
+  PART(C(q,b+vec2(.19,.56+breath),b+vec2(.36,.30),.055,.045),shirt)
+  PART(C(q,b+vec2(.36,.30),b+vec2(.40,.05),.042,.035),cuffB)
+  if(aim*(1.-who)<.05){ PART(C(q,g+vec2(-.155,.52+breath),g+vec2(-.27,.28),.042,.036),cuffG) PART(C(q,g+vec2(-.27,.28),g+vec2(-.30,.05),.036,.030),cuffG) }
+  // torsos
+  PART(C(q,b+vec2(0,.16),b+vec2(-.03*him,.50+breath),.185,.165),shirt)
+  PART(C(q,b+vec2(-.14-.03*him,.575+breath),b+vec2(.15-.03*him,.575+breath),.07,.07),shirt)
+  PART(C(q,g+vec2(0,.14),g+vec2(.01,.30),.175,.115),dress)
+  PART(C(q,g+vec2(.01,.30),g+vec2(.04*her,.48+breath),.115,.135),topG)
+  PART(C(q,g+vec2(-.11+.04*her,.53+breath),g+vec2(.11+.04*her,.53+breath),.052,.052),cuffG)
+  // his arm around her waist
+  if(aim*who<.05){ PART(C(q,b+vec2(-.17,.52),g+vec2(.13,.27),.052,.046),shirt) PART(C(q,g+vec2(.13,.27),g+vec2(-.06,.25),.044,.036),cuffB) }
+  // the blanket rises over their shoulders as night falls
+  float up=smoothstep(.55,1.,NI);
+  if(up>.01){
+    float top=up*(.63-.07*smoothstep(.10,-.16,p.x)-.045*exp(-pow((p.x+.01)*13.,2.))+breath);
+    #define COVER max(q.y-top+.9*pow(max(0.,abs(q.x+.005)-.32),1.6),max(abs(q.x)-.50-.20*pow(max(0.,1.-q.y/.62),1.5)-.012*sin(q.y*22.+T),-.02-q.y))
+    float folds=.80+.20*sin(p.x*27.+sin(p.y*7.)*1.4), u=p.x/(1.+.35*(1.-p.y));
+    vec3 wool=mix(vec3(.86,.30,.34),vec3(1.,.88,.74),.75*max(step(.72,fract(u*6.)),step(.72,fract(p.y*6.+.2*sin(p.x*5.)))));
+    PART(COVER,wool*folds*1.5)
+  }
+  // heads tilt around the neck
+  vec2 nb=b+vec2(-.040*him,.62-.02*him+breath), ng=g+vec2(.050*her,.56+breath);
+  float ab=-.30*him-.08*aim+.03*sin(T*.4), ag=.40*her-.10*aim+.03*sin(T*.37+2.);
+  #define HB turn(q,nb,ab)
+  #define HG turn(q,ng,ag)
+  PART(C(HB,nb,nb+vec2(0,.12),.055,.05),skin)
+  PART(E(HB,nb+vec2(-.103,.215),vec2(.022,.035)),skin)
+  PART(E(HB,nb+vec2(.103,.215),vec2(.022,.035)),skin)
+  PART(E(HB,nb+vec2(0,.225),vec2(.108,.130)),dark)
+  PART(E(HB,nb+vec2(.02,.29),vec2(.105,.085)),dark)
+  PART(C(q,ng+vec2(.10*her,.10),ng+vec2(-.01+.05*sway,-.22),.095,.070+.02*sway),hair)
+  PART(C(q,ng+vec2(-.05+.10*her,.08),ng+vec2(-.07+.12*sway,-.20),.060,.030),hair)
+  PART(E(HG,ng+vec2(0,.205),vec2(.112,.128)),hair)
+  // seasonal extras; each grows in with its season
+  if(SE.x>.05) for(int i=0;i<5;i++){ float f=float(i)-2.; PART(E(HG,ng+vec2(f*.047,.268-.007*f*f),vec2(.030)*SE.x),(i%2==0?vec3(1.,.55,.70):vec3(1.,.98,.90))) }   // flower crown
+  if(SE.y>.05) PART(max(E(HB,nb+vec2(0,.245),vec2(.122,.130)*SE.y),nb.y+.225-HB.y),vec3(.95,.30,.24))                             // cap
+  if(warm>.05){ vec3 wrapB=mix(vec3(.95,.70,.22),vec3(.95,.30,.22),SE.w), wrapG=mix(vec3(.30,.48,.44),vec3(.98,.90,.72),SE.w);        // scarves
+    PART(C(q,nb+vec2(.045,.03),nb+vec2(.085+.05*sway,-.17),.034*warm,.030*warm),wrapB)
+    PART(C(q,nb+vec2(-.065,.045),nb+vec2(.065,.045),.045*warm,.045*warm),wrapB)
+    PART(C(q,ng+vec2(-.070,.040),ng+vec2(.070,.040),.044*warm,.044*warm),wrapG)
+    PART(C(q,ng+vec2(-.050,.03),ng+vec2(-.095+.06*sway,-.15),.032*warm,.028*warm),wrapG) }
+  if(SE.w>.05){                                                                                                              // woolly hats
+    PART(max(E(HB,nb+vec2(0,.245),vec2(.126,.138)*SE.w),nb.y+.225-HB.y),vec3(.95,.30,.22))
+    PART(E(HB,nb+vec2(0,.395),vec2(.040)*SE.w),vec3(1.,.95,.86))
+    PART(max(E(HG,ng+vec2(0,.225),vec2(.130,.138)*SE.w),ng.y+.200-HG.y),vec3(.98,.90,.72))
+    PART(E(HG,ng+vec2(0,.375),vec2(.040)*SE.w),vec3(.95,.30,.30)) }
+  // the pointing arm swings up and follows the star
+  if(aim>.02){ vec2 sh=who>.5?b+vec2(-.15,.56):g+vec2(-.14,.52);
+    vec2 to=normalize(starAt(clamp(age/1.7,.2,.8))-vec2(seatX(),ground(seatX(),SEAT))-sh*seatU());
+    if(who>.5) to=normalize(vec2(max(to.x,-.42),max(to.y,.85)));   // keeps his arm clear of her head
+    vec2 dr=normalize(mix(vec2(-.58,-.81),to,aim)+vec2(-.35,0.)*aim*(1.-aim)), el=sh+dr*.27, hn=el+dr*.25;
+    PART(C(q,sh,el,.050,.042),(who>.5?shirt:cuffG)*1.2)
+    PART(C(q,el,hn,.040,.032),(who>.5?cuffB:cuffG)*1.2)
+    PART(C(q,hn,hn+dr*.075,.022,.014),skin*1.2) }
+  if(hit<.5) discard;
+  o=vec4(col,0);
+}`;
+
+// Winter only: a snowman.
+const SNOWMAN_V = COMMON + `out vec2 lp; void main(){
+  lp=vec2(gl_VertexID&1,gl_VertexID>>1)*vec2(1.4,1.55)-vec2(.7,.06);
+  float x=fit()<.7?asp*.5-.065:seatX()-.62*fit(); vec2 p=vec2(x,ground(x,TREE))+lp*.165*max(fit(),.54);
+  gl_Position=SE.w>.3?vec4(p.x/asp*2.,p.y*2.-1.,0,1):vec4(2,2,2,1); }`;
+const SNOWMAN_F = COMMON + `in vec2 lp; out vec4 o;
+`+SHAPES+`void main(){
+  vec2 p=lp/smoothstep(.3,1.,SE.w), L=vec2(-.040,.020); float w=.05*sin(T*1.6); // grows out of the ground, waves gently
+  vec3 snow=vec3(1.45,1.42,1.55), coal=vec3(.07,.06,.07), red=vec3(.95,.20,.18), wood=vec3(.34,.20,.11);
+  PART(C(q,vec2(-.18,.70),vec2(-.44,.90+w),.020,.014),wood)
+  PART(C(q,vec2(-.36,.84+w*.7),vec2(-.38,.98+w),.014,.010),wood)
+  PART(C(q,vec2(.18,.70),vec2(.45,.84-w),.020,.014),wood)
+  PART(C(q,vec2(.36,.79-w*.7),vec2(.44,.72-w),.014,.010),wood)
+  PART(E(q,vec2(0,.25),vec2(.31,.29)),snow)
+  PART(E(q,vec2(0,.64),vec2(.23,.22)),snow)
+  PART(E(q,vec2(0,.97),vec2(.17,.165)),snow)
+  for(int i=0;i<3;i++) PART(E(q,vec2(.01,.48+.12*float(i)),vec2(.028)),coal)
+  PART(C(q,vec2(.09,.80),vec2(.15,.56),.045,.040),red)
+  PART(C(q,vec2(-.14,.82),vec2(.14,.82),.050,.050),red)
+  PART(E(q,vec2(-.062,1.01),vec2(.026,.030)),coal)
+  PART(E(q,vec2(.062,1.01),vec2(.026,.030)),coal)
+  PART(C(q,vec2(0,.955),vec2(-.15,.925),.034,.010),vec3(1.5,.62,.14))
+  PART(C(q,vec2(-.18,1.11),vec2(.18,1.11),.024,.024),coal)
+  PART(max(abs(q.x)-.115,abs(q.y-1.22)-.11),coal)
+  PART(max(abs(q.x)-.118,abs(q.y-1.155)-.022),red)
+  if(hit<.5) discard; o=vec4(col,0);
+}`;
+
+// Falling petals and leaves, snow, and summer fireflies.
+const DRIFT_V = COMMON + `flat out vec4 vc;
+void main(){
+  uint i=uint(gl_VertexID)*8u+9001u; float a=h1(i),b=h1(i+1u),c=h1(i+2u),e=h1(i+3u),z,S=scl(); vec2 p; bool on;
+  if(gl_VertexID<150){
+    float f=fract(T*(.045+.04*a)+b);
+    p=vec2(treeX()+(c*1.15-.65)*S,ground(treeX(),TREE)+(.34+.24*e)*S)+vec2(f*(.15+.5*a)+.022*sin(T*(1.5+a)+b*30.),-f*(.40+.35*e)*max(S,.6));
+    on=SE.x+SE.z>a*.99+.005; z=.0042+.003*c;
+    vc=vec4(SE.z>SE.x?mix(vec3(.95,.28,.06),vec3(1.1,.66,.12),b):mix(vec3(1.1,.62,.70),vec3(1.2,.92,.90),b),1);
+    vc.rgb=dusk(vc.rgb,.25)*(.75+.25*sin(T*3.+b*50.));
+  } else if(gl_VertexID<900){
+    p=vec2((fract(a+T*(.012+.022*b))-.5)*(asp+.2)+.016*sin(T*(.6+c)+e*30.),1.04-fract(c+T*(.035+.055*b))*1.1);
+    on=SE.w>e*.99+.005; z=.0016+.0034*b*b; vc=vec4(dusk(vec3(1.1,.96,.90),.2)*(.7+.5*b),0);
+  } else {
+    p=vec2((a-.5)*asp+.03*sin(T*.5+b*40.),.03+.36*b*b+.018*sin(T*.8+c*40.));
+    on=SE.y*NI>e*.99+.005; z=.0045; vc=vec4(vec3(1.2,1.1,.40)*pow(.5+.5*sin(T*(.8+c)+e*60.),3.),2);
+    if(vc.g<.12) on=false;
+  }
+  gl_Position=on?vec4(p.x/asp*2.,p.y*2.-1.,0,1):vec4(2,2,2,1); gl_PointSize=max(1.6,z*2.*res.y);
+}`;
+const DRIFT_F = COMMON + `flat in vec4 vc; out vec4 o; void main(){ vec2 q=gl_PointCoord*2.-1.; if(vc.a==1.) q.y=q.y*1.7+q.x*.6; if(dot(q,q)>1.) discard; o=vec4(vc.rgb,0); }`;
+
+// Light shafts: march toward the sun, counting sky that the tree and hills leave open.
+const RAYS = COMMON + `uniform sampler2D A; out vec4 o;
+void main(){
+  vec2 u=gl_FragCoord.xy/res, l=source(), s=vec2(l.x/asp+.5,l.y);
+  float up=smoothstep(.05,.5,abs(NI-.5)); vec3 tint=NI<.5?vec3(1.,.58,.22):vec3(.40,.60,.95)*.42;
+  vec3 c=texture(A,u).rgb; float r=0., j=h2(gl_FragCoord.xy);
+  for(int i=0;i<28;i++){ vec2 q=mix(u,s,(float(i)+j)/28.); float e=length((q-s)*vec2(asp,1.)); r+=texture(A,q).a*exp(-e*5.); }
+  float d=length((u-s)*vec2(asp,1.));
+  c+=tint*up*((r/28.)*exp(-d*1.6)*.50+exp(-d*4.5)*.08);
+  c*=1.-.30*pow(length((u-.5)*vec2(1.,.9))*1.35,2.5);
+  c=c*(1.+c*.10)/(1.+c*.45)*1.24;                             // soft highlight shoulder
+  o=vec4(expose(c),1);
+}`;
+
+// One output pixel per character cell: average colour, plus the glyph whose shape fits best.
+const MATCH = `#version 300 es
+precision highp float; precision highp int; uniform sampler2D A; uniform vec2 grid;
+float h1(uint n){ n=(n<<13)^n; n=n*(n*n*15731u+789221u)+1376312589u; return float(n&0x7fffffffu)/2147483647.; } // keeps flat areas from repeating one glyph
+uniform vec4 G0[95],G1[95]; uniform float dense; out vec4 o;
+void main(){
+  vec2 c=floor(gl_FragCoord.xy); vec3 m=vec3(0); vec4 t[2]; float hi=0.,lo=9.;
+  for(int i=0;i<8;i++){ vec3 s=texture(A,(c+vec2(float(i&1)*.5+.25,1.-(float(i>>1)*.25+.125)))/grid).rgb;
+    m+=s/8.; float l=dot(s,vec3(.3,.55,.15)); t[i>>2][i&3]=l; hi=max(hi,l); lo=min(lo,l); }
+  float edge=smoothstep(.12,.5,1.-lo/max(hi,.001));       // flat cells match by density, detailed ones by shape
+  // Exaggerate contrast inside the cell so outlines pick directional glyphs.
+  for(int i=0;i<2;i++) t[i]=pow(t[i]/max(hi,.001),vec4(2.2))*clamp(hi*1.12,0.,1.);
+  int k=0; float best=1e9; uint cid=uint(c.x)*7919u+uint(c.y)*104729u;
+  for(int i=0;i<95;i++){ vec4 a=G0[i]-t[0],b=G1[i]-t[1]; float f=dot(G0[i]+G1[i],vec4(.125))/dense-hi*1.05; float e=mix(9.*f*f,dot(a,a)+dot(b,b),edge)+.5*hi*h1(cid+uint(i)*31337u); if(e<best){best=e;k=i;} }
+  o=vec4(m,float(k)/255.);
+}`;
+const DRAW = `#version 300 es
+precision highp float; uniform sampler2D A,F; uniform vec2 grid,cell; uniform float H; out vec4 o;
+void main(){
+  vec2 p=vec2(gl_FragCoord.x,H-gl_FragCoord.y); ivec2 c=ivec2(p/cell);
+  vec4 m=texelFetch(A,ivec2(c.x,int(grid.y)-1-c.y),0);
+  ivec2 q=ivec2(mod(p,cell)); q.x+=int(m.a*255.+.5)*int(cell.x);
+  float g=texelFetch(F,q,0).r;
+  vec3 ink=m.rgb*1.28+.02; ink/=max(1.,max(ink.r,max(ink.g,ink.b)));  // scale instead of clipping, so gold stays gold
+  o=vec4(mix(m.rgb*mix(.70,.95,smoothstep(.55,.95,m.b)*step(.8,m.r)),ink,g),1);
+}`;
+
+function program(v, f) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
+    const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o);
+    if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(o));
+    gl.attachShader(p, o);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+  const at = {}; return {p, u: n => at[n] ??= gl.getUniformLocation(p, n)};
+}
+const P = {sky:program(QUAD,SKY), grass:program(GRASS_V,GRASS_F), tree:program(TREE_V,TREE_F), rays:program(QUAD,RAYS), match:program(QUAD,MATCH), draw:program(QUAD,DRAW), bird:program(BIRD_V,BIRD_F), pair:program(PAIR_V,PAIR_F), drift:program(DRIFT_V,DRIFT_F), snowman:program(SNOWMAN_V,SNOWMAN_F)};
+
+/* ---------- tree: grown once, lit once, swayed on the GPU ---------- */
+const {data: treeData, count: treeCount} = (() => {
+  let seed = 10; const R = () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t ^= t + Math.imul(t ^ t >>> 7, 61 | t); return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  let pts = [];
+  const N = () => (R() + R() + R() - 1.5) * 1.15, nrm = v => { const l = Math.hypot(...v); return v.map(a => a / l); };
+  const leaves = (c, n, s) => { for (let i = 0; i < n; i++) { const o = [N()*s, N()*s*.62, N()*s];
+    pts.push({p:[c[0]+o[0], c[1]+o[1]-.004, c[2]+o[2]], r:.0029+R()*.0030, leaf:1, flex:1, o:nrm(o), id:R()}); } };
+  // One limb: a wandering, tapering chain of discs. Returns where it ended.
+  function limb(p, d, len, r0, r1, lvl, wander, lift) {
+    const n = Math.max(4, Math.ceil(len / (Math.max(r1, .0015) * (lvl < 5 ? .5 : 1)))), k = Math.sqrt(len / n / .008), seedA = R() * 9;
+    for (let i = 0; i < n; i++) {
+      const f = i / n, knot = 1 + .07 * Math.sin(f * 11 + seedA) + .05 * Math.sin(f * 27 + seedA * 3);
+      d = nrm([d[0]+N()*wander*k, d[1]+N()*wander*k+lift*k, d[2]+N()*wander*k]);
+      p = p.map((a, j) => a + d[j] * len / n);
+      const flare = lvl === 0 ? 1 + .75 * Math.exp(-f * 8) : 1;
+      pts.push({p, r:Math.max(.0011, (r0 + (r1 - r0) * f) * flare * (lvl < 4 ? knot : 1)), leaf:0, flex:Math.max(0, (lvl-2)/5), id:seedA + f * len});
+      if (lvl >= 5 && R() < 7 / n) leaves(p, 8, .027);
+    }
+    return [p, d];
+  }
+  const under = x => .45 - .50 * x * x;   // underside of the arch: nothing grows below it, so the view stays open
+  function grow(p, d, len, rad, lvl) {
+    if (p[1] < under(p[0]) + .04) d = nrm([d[0], Math.max(d[1], .25), d[2]]);
+    const end = rad * .70;
+    [p, d] = limb(p, d, len, rad, end, lvl, .050, 0);
+    if (lvl === 7) return leaves(p, 12, .029);
+    // A stronger leader carries on; the side twigs are thinner and leave at wider angles.
+    const kids = R() < .25 ? 3 : 2, spin = R() * 6.28;
+    for (let k = 0; k < kids; k++) {
+      const main = k === 0, a = spin + k * 6.283 / kids + N() * .6, sp = main ? .12 + R() * .28 : .60 + R() * .60;
+      const e = nrm([d[0]+Math.cos(a)*sp*1.2, d[1]*(main ? 1 : .8)+.02+N()*.12, d[2]+Math.sin(a)*sp]);
+      grow(p, e, len * (main ? .84 : .66 + R()*.22), end * (main ? .86 : .56 + R()*.18), lvl + 1);
+    }
+  }
+  // A heavy limb that climbs, levels out and bows down again, with foliage all along it.
+  function arch(p, d, len, rad, bend) {
+    const m = 16, at = i => rad * (1 - .82 * i / m);
+    for (let i = 0; i < m; i++) {
+      [p, d] = limb(p, d, len / m, at(i), at(i + 1), 2, .022, 0);
+      const flat = Math.hypot(d[0], d[2]), pitch = Math.atan2(d[1], flat) - bend / m;   // bend: total turn in radians
+      d = [d[0] / flat * Math.cos(pitch), Math.sin(pitch), d[2] / flat * Math.cos(pitch)];
+      if (i > 2) for (let k = 0; k < 2; k++)
+        grow(p, nrm([d[0]*.6 + N()*.9, .62 + N()*.55, d[2]*.5 + N()*1.4]), .050 + R()*.028, at(i) * .42 + .0015, 4);
+    }
+    grow(p, d, .06, at(m), 4);
+  }
+  const [fork] = limb([0,0,0], [-.10,1,0], .215, .054, .043, 0, .028, 0);
+  for (const [d, len, rad, bend] of [
+    [[-.46,.90, .10], .78, .031, 1.72], [[-.40,.93,-.24], .62, .025, 1.50], [[ .48,.88, .10], .47, .028, 1.65],
+    [[ .36,.90,-.36], .40, .021, 1.40], [[-.14,.98, .08], .36, .024, .60], [[ .16,.98, .05], .33, .021, .60], [[ .12,.86, .50], .38, .020, 1.45],
+    // upper storey, rounding out the crown
+    [[-.44,.90, .02], .62, .022, 1.35], [[-.24,.97,-.08], .42, .020, 1.10], [[ .36,.93,-.05], .42, .020, 1.25]]) arch(fork, nrm(d), len, rad, bend);
+  for (const [x, z] of [[-1,.35],[-.55,.9],[.35,1],[1,.45],[.8,-.4]]) limb([x*.030,.026,z*.030], nrm([x,-.32,z]), .085+R()*.04, .024, .005, 1, .05, 0); // surface roots
+  // Sunlight reaching each point: march through a coarse leaf-density grid toward the sun.
+  pts = pts.filter(q => q.p[1] > under(q.p[0]) - .03 + .02 * Math.sin(q.p[0] * 40) || (!q.leaf && q.flex < .3));
+  const G = new Map(), key = p => ((Math.floor(p[0]/.03)+64)*128 + Math.floor(p[1]/.03)+64)*128 + Math.floor(p[2]/.03)+64;
+  for (const q of pts) if (q.leaf) { const k = key(q.p); G.set(k, (G.get(k) || 0) + 1); }
+  const L = nrm([-.80, .10, -.42]);
+  for (const q of pts) {
+    let sum = 0; const jit = R() - .5; for (let i = 1; i < 14; i++) sum += G.get(key(q.p.map((a, k) => a + L[k] * .03 * (i + jit) + (R() - .5) * .03))) || 0;
+    const through = Math.exp(-sum * .0075);
+    q.light = q.leaf ? through * (.50 + .55 * Math.max(0, q.o[0]*L[0]+q.o[1]*.6+q.o[2]*L[2])) + .12 * Math.max(0, q.o[1]) + .06 : .12 + .85 * through;
+  }
+  pts.sort((a, b) => a.p[2] - b.p[2]);
+  // Drop leaves already buried behind several others; branches stay, since winter reveals them.
+  const front = new Map();
+  pts = pts.reverse().filter(q => { if (!q.leaf) return true; const k = Math.floor(q.p[0]/.006)*4096 + Math.floor(q.p[1]/.006), n = front.get(k) || 0; front.set(k, n + 1); return n < 5; }).reverse();
+  return {count: pts.length, data: new Float32Array(pts.flatMap(q => [...q.p, q.r, q.light, q.leaf, q.id, q.flex]))};
+})();
+const treeVAO = gl.createVertexArray(), emptyVAO = gl.createVertexArray();
+gl.bindVertexArray(treeVAO); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, treeData, gl.STATIC_DRAW);
+for (const i of [0, 1]) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 32, i * 16); }
+
+/* ---------- targets and glyph atlas ---------- */
+const target = () => ({t: gl.createTexture(), f: gl.createFramebuffer()});
+const scene = target(), lit = target(), cells = target(), font = gl.createTexture();
+function size(o, w, h, filter) {
+  gl.bindTexture(gl.TEXTURE_2D, o.t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  for (const [k, v] of [['MIN_FILTER',filter],['MAG_FILTER',filter],['WRAP_S',gl.CLAMP_TO_EDGE],['WRAP_T',gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, gl['TEXTURE_'+k], v);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, o.f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, o.t, 0);
+}
+let W, H, cw, ch, cols, rows, G0, G1, dense;
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  W = cv.width = Math.max(1, Math.round(cv.clientWidth * dpr)); H = cv.height = Math.max(1, Math.round(cv.clientHeight * dpr));
+  cw = Math.max(5, Math.round(4 * dpr)); ch = Math.round(cw * 1.75);
+  cols = Math.ceil(W / cw); rows = Math.ceil(H / ch);
+  size(scene, cols*4, rows*8, gl.LINEAR); size(lit, cols*4, rows*8, gl.LINEAR); size(cells, cols, rows, gl.NEAREST);
+
+  const c = document.createElement('canvas'); c.width = cw * 95; c.height = ch;
+  const x = c.getContext('2d', {willReadFrequently:true}), face = 'Consolas,Menlo,"DejaVu Sans Mono",monospace';
+  x.font = `100px ${face}`; x.font = `bold ${cw / x.measureText('M').width * 100}px ${face}`;
+  x.fillStyle = '#fff'; x.textBaseline = 'middle'; x.textAlign = 'center';
+  for (let i = 0; i < 95; i++) { x.save(); x.beginPath(); x.rect(i*cw, 0, cw, ch); x.clip(); x.fillText(String.fromCharCode(32+i), (i+.5)*cw, ch*.53); x.restore(); }
+  gl.bindTexture(gl.TEXTURE_2D, font); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, c);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+  // Ink coverage of every glyph in a 2x4 grid; this is what MATCH compares against.
+  const d = x.getImageData(0, 0, c.width, ch).data, v = new Float32Array(95*8), n = new Float32Array(95*8);
+  for (let py = 0; py < ch; py++) for (let px = 0; px < c.width; px++) {
+    const i = (px/cw|0)*8 + (py*4/ch|0)*2 + ((px%cw)*2/cw|0); v[i] += d[(py*c.width+px)*4+3]/255; n[i]++; }
+  for (let i = 0; i < v.length; i++) v[i] /= n[i];
+  const top = v.reduce((a, b) => Math.max(a, b)); for (let i = 0; i < v.length; i++) v[i] /= top;
+  console.assert(top > .2 && v.slice(0, 8).every(a => a === 0), 'glyph atlas is blank or misaligned');
+  dense = 0; for (let i = 0; i < 95; i++) dense = Math.max(dense, v.subarray(i*8, i*8+8).reduce((a, b) => a + b) / 8);
+  G0 = new Float32Array(95*4); G1 = new Float32Array(95*4);
+  for (let i = 0; i < 95; i++) { G0.set(v.subarray(i*8, i*8+4), i*4); G1.set(v.subarray(i*8+4, i*8+8), i*4); }
+}
+
+/* ---------- frame ---------- */
+const BLADES = 60000, atDepth = d => Math.round(BLADES * d ** (1/1.25)), SEATED = atDepth(.05), TREE = atDepth(.20); // grass index at SEAT and TREE depth
+function render(t) {
+  const sum = season.reduce((a, b) => a + b), mix = season.map(v => v / sum);
+  const sw = cols*4, sh = rows*8, asp = cols*cw / (rows*ch);
+  const use = p => { gl.useProgram(p.p); gl.uniform1f(p.u('T'), t); gl.uniform1f(p.u('asp'), asp); gl.uniform1f(p.u('NI'), night*night*(3-2*night)); gl.uniform1f(p.u('NT'), nightTime); gl.uniform4fv(p.u('SE'), mix); gl.uniform2f(p.u('res'), sw, sh); return p; };
+  const quad = () => gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f); gl.viewport(0, 0, sw, sh);
+  gl.bindVertexArray(emptyVAO); use(P.sky); quad();
+  use(P.bird); gl.drawArrays(gl.TRIANGLES, 0, 14*12);
+  // Back to front: far grass, couple, grass up to the tree, tree, near grass, drifting petals or snow.
+  const grass = (a, b) => { gl.bindVertexArray(emptyVAO); gl.useProgram(P.grass.p); gl.drawArrays(gl.TRIANGLES, a*9, (b-a)*9); };
+  use(P.grass); gl.uniform1f(P.grass.u('N'), BLADES);
+  grass(0, SEATED);
+  use(P.pair); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  grass(SEATED, TREE);
+  use(P.snowman); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.bindVertexArray(treeVAO); use(P.tree); gl.drawArrays(gl.POINTS, 0, treeCount);
+  grass(TREE, BLADES);
+  use(P.drift); gl.drawArrays(gl.POINTS, 0, 960);
+
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, lit.f); gl.bindTexture(gl.TEXTURE_2D, scene.t); use(P.rays); quad();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, cells.f); gl.viewport(0, 0, cols, rows); gl.bindTexture(gl.TEXTURE_2D, lit.t);
+  use(P.match); gl.uniform2f(P.match.u('grid'), cols, rows); gl.uniform1f(P.match.u('dense'), dense); gl.uniform4fv(P.match.u('G0'), G0); gl.uniform4fv(P.match.u('G1'), G1); quad();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.bindTexture(gl.TEXTURE_2D, cells.t);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, font);
+  use(P.draw); gl.uniform1i(P.draw.u('F'), 1); gl.uniform2f(P.draw.u('grid'), cols, rows); gl.uniform2f(P.draw.u('cell'), cw, ch); gl.uniform1f(P.draw.u('H'), H); quad();
+  gl.activeTexture(gl.TEXTURE0);
+}
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let t = 20, last = 0, playing = !calm, night = 0, goal = 0, nightTime = 0, season = [0,1,0,0], seasonGoal = 1, queued = false;
+function frame(now) {
+  queued = false;
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (playing) { t += dt; if (goal) nightTime += dt; }
+  night = calm ? goal : goal > night ? Math.min(goal, night + dt/4) : Math.max(goal, night - dt/4);
+  season = season.map((v, i) => { const to = +(i === seasonGoal); return calm ? to : to > v ? Math.min(to, v + dt/3) : Math.max(to, v - dt/3); });
+  render(t);
+  if (playing || night !== goal || season[seasonGoal] < 1) wake();
+}
+function wake() { if (!queued) { queued = true; requestAnimationFrame(frame); } }
+function toggle() { playing = !playing; wake(); }
+cv.addEventListener('click', toggle);
+addEventListener('keydown', e => { if (e.code === 'Space' && !e.repeat && e.target.tagName !== 'BUTTON') { e.preventDefault(); toggle(); } });
+function choice(id, pick) {
+  const bs = [...document.querySelectorAll(`#${id} button`)];
+  bs.forEach((b, i) => b.addEventListener('click', () => { bs.forEach(o => o.setAttribute('aria-pressed', o === b)); pick(i); wake(); }));
+}
+choice('time', i => { if (i && !goal) nightTime = 0; goal = i; });
+choice('season', i => seasonGoal = i);
+new ResizeObserver(() => { resize(); render(t); }).observe(cv);
+resize(); render(t); wake();
+</script>
+</html>
