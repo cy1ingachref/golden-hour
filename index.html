@@ -14,7 +14,7 @@ button+button{border-left:0}
 button[aria-pressed=true]{background:#ffe2b0;color:#1b140c}
 button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 </style>
-<canvas role="img" aria-label="Animated ASCII art: a boy and a girl sit under a big tree on a hill, watching the sunset by day and the moon, shooting stars and northern lights by night. Birds pass by, and the seasons can be changed; winter brings a snowman. Press space or click to pause."></canvas>
+<canvas role="img" aria-label="Animated ASCII art: a boy and a girl sit under a big tree on a hill, watching the sunset by day and the moon, shooting stars and northern lights by night, with a string of warm bulbs glowing in the tree. Birds pass by, and the seasons can be changed; winter brings a snowman. Press space or click to pause."></canvas>
 <nav aria-label="Scene">
 <fieldset id="season" aria-label="Season"><button type="button" aria-pressed="false">Spring</button><button type="button" aria-pressed="true">Summer</button><button type="button" aria-pressed="false">Autumn</button><button type="button" aria-pressed="false">Winter</button></fieldset>
 <fieldset id="time" aria-label="Time of day"><button type="button" aria-pressed="true">Day</button><button type="button" aria-pressed="false">Night</button></fieldset>
@@ -52,6 +52,12 @@ float starAge(){ return mod(NT,13.)-3.; }
 float starTurn(){ return mod(floor(NT/13.),2.); }
 vec2 starAt(float u){ float k=h1(uint(NT/13.)+77u); return vec2(max(treeX()-.70*fit(),.42*fit()-asp*.5)-.07*k*fit(),.93-.03*k)+vec2(-.50,-.23)*fit()*u; }
 float aurora(){ float a=mod(NT,60.); return NI*smoothstep(15.,21.,a)*(1.-smoothstep(42.,50.,a)); }
+// String lights: a cable hung between points on the limbs (tree space: x, y, sag to the next point).
+const vec3 HOOK[6]=vec3[6](vec3(-.70,.385,.060),vec3(-.46,.470,.065),vec3(-.22,.412,.025),vec3(-.02,.290,.045),vec3(.22,.368,.030),vec3(.38,.350,0.));
+float wireY(float x){ int i=0; for(int k=1;k<5;k++) if(x>HOOK[k].x) i=k;
+  float t=clamp((x-HOOK[i].x)/(HOOK[i+1].x-HOOK[i].x),0.,1.); return mix(HOOK[i].y,HOOK[i+1].y,t)-HOOK[i].z*4.*t*(1.-t); }
+const vec3 LAMP=vec3(1.,.56,.20);
+vec3 lamplight(vec2 q){ float d=q.y-wireY(q.x), e=max(0.,abs(q.x+.16)-.54); return NI*LAMP*exp(-d*d*110.-e*e*70.); }   // q in tree space
 vec3 dusk(vec3 c,float keep){ return mix(c,dot(c,vec3(.35,.5,.15))*vec3(.46,.72,1.12)*(1.-keep)+c*keep*.6,NI); }
 float gust(float x,float d){ return noise(vec2(x*2.2-T*.42,d*2.+T*.05))*.75+noise(vec2(x*6.-T*.9,d*5.))*.25; }
 `;
@@ -131,16 +137,18 @@ void main(){
   vc*=SE.x*vec3(.72,1.12,.95)+SE.y*vec3(.92,1.02,.9)+SE.z*vec3(1.12,.76,.62)+SE.w;
   vc=mix(vc,(r<.4?vec3(1.15,.55,.68):r<.7?vec3(1.2,1.1,1.):vec3(1.25,.9,.25))*(1.-sh*.7),bloom*step(.5,v));
   vc=mix(vc,mix(vec3(.40,.42,.56),vec3(1.12,.86,.70),clamp(light*(.35+.5*patchy+.25*near)*(.7+.3*v),0.,1.)),SE.w);
-  vc=dusk(vc,.12)+vec3(0.,.07,.035)*aurora()*(1.-sh)*v;
+  vec2 pool=vec2((x-tx+.14*S)/(.52*S),(d-.12)/.24);          // warm pool under the string lights
+  vec3 lamp=mix(mix(root,tip,v),vec3(.62),SE.w)*LAMP*NI*.62*exp(-dot(pool,pool));
+  vc=dusk(vc,.12)+vec3(0.,.07,.035)*aurora()*(1.-sh)*v+lamp;
   gl_Position=vec4(p.x/asp*2.,p.y*2.-1.,0,1);
 }`;
 const GRASS_F = `#version 300 es
 precision highp float; in vec3 vc; out vec4 o; void main(){ o=vec4(vc,0); }`;
 
 const TREE_V = COMMON + `layout(location=0) in vec4 a; layout(location=1) in vec4 b; // xyz,radius | light,isLeaf,random,flex
-flat out vec4 vb;
+flat out vec4 vb; flat out vec3 vl;
 void main(){
-  float S=scl(), tx=treeX(), h=a.y/.62;
+  float S=scl(), tx=treeX(), h=a.y/.62; vl=lamplight(a.xy);
   float g=gust(tx+a.x*S,a.y*.8);
   vec2 p=a.xy;
   p.x+=h*h*(.010*sin(T*.7)+.026*g) + b.w*(.020*(g-.4)+.0045*g*sin(T*3.1+b.z*40.));
@@ -151,7 +159,7 @@ void main(){
   gl_PointSize=max(1.5,a.w*2.*S*res.y*(1.+.15*b.y*SE.w));
   if(b.y>.5&&fract(b.z*13.7)<.955*SE.w+.18*SE.z) gl_Position=vec4(2,2,2,1);   // bare branches; the few leaves left carry snow
 }`;
-const TREE_F = COMMON + `flat in vec4 vb; out vec4 o;
+const TREE_F = COMMON + `flat in vec4 vb; flat in vec3 vl; out vec4 o;
 void main(){
   vec2 q=gl_PointCoord*2.-1.; q.y=-q.y;
   if(vb.y>.5){ float t=vb.z*6.283; vec2 r=mat2(cos(t),sin(t),-sin(t),cos(t))*q; r.y*=1.7; if(dot(r,r)>1.) discard;
@@ -162,7 +170,8 @@ void main(){
     vec3 hi=SE.x*vec3(1.35,.88,.82)+SE.y*vec3(1.08,.76,.24)+SE.z*mix(vec3(1.35,.46,.10),vec3(1.40,.80,.16),h)+SE.w*vec3(1.25,1.02,.86);
     vec3 c=mix(lo,md,smoothstep(0.,.45,l));
     c=mix(c,hi,smoothstep(.35,1.1,l));
-    o=vec4(dusk(c*(.75+.5*fract(vb.z*7.)),.15),0);
+    c*=.75+.5*fract(vb.z*7.);
+    o=vec4(dusk(c,.15)+(c*.8+md*.35)*vl,0);
   } else { if(dot(q,q)>1.) discard;
     // bark: furrows run along the limb (vb.z is distance along it), broken up by cross cracks
     float along=vb.z*34., ang=asin(clamp(q.x,-1.,1.))*2.6;
@@ -171,7 +180,7 @@ void main(){
     vec3 c=mix(vec3(.040,.030,.024),vec3(.20,.145,.100),bark)*(1.-.45*smoothstep(.0,1.,q.x));
     c+=vec3(1.,.54,.20)*rim*vb.x*(.25+.75*bark)*.85;
     c=mix(c,vec3(.92,.84,.84),SE.w*smoothstep(.25,.6,q.y)*step(.01,vb.w));
-    o=vec4(dusk(c,.1),0); }
+    o=vec4(dusk(c,.1)+(c*1.1+.10*bark)*vl,0); }
 }`;
 
 const BIRD_V = COMMON + `void main(){
@@ -279,8 +288,26 @@ const PAIR_F = COMMON + `in vec2 lp; out vec4 o;
     PART(C(q,el,hn,.040,.032),(who>.5?cuffB:cuffG)*1.2)
     PART(C(q,hn,hn+dr*.075,.022,.014),skin*1.2) }
   if(hit<.5) discard;
+  col*=1.+NI*vec3(.60,.20,-.12)*smoothstep(-.1,1.,lp.y);     // lit from the bulbs overhead
   o=vec4(col,0);
 }`;
+
+// The cable (first 900 points), then 30 bulbs; the bulbs are drawn again with GLOW=1 for their halos.
+const BULB_V = COMMON + `uniform float GLOW; flat out vec4 vc;
+void main(){
+  bool bulb=gl_VertexID>=900; float i=float(bulb?gl_VertexID-900:gl_VertexID), f=bulb?(i+.5)/30.:i/899.;
+  vec2 q=vec2(mix(-.70,.38,f),0.); q.y=wireY(q.x);
+  float S=scl(), h=q.y/.62, g=gust(treeX()+q.x*S,q.y*.8), r=h1(uint(i)+301u);
+  if(bulb) q+=vec2(.004*sin(T*1.4+i*1.7)*(.5+g),-.011);
+  q.x+=h*h*(.010*sin(T*.7)+.026*g);                         // moves with the limbs
+  float on=NI*(.86+.14*sin(T*(1.1+r)+i*2.4));
+  vc=GLOW>.5?vec4(LAMP*on*.62,1):bulb?vec4(mix(vec3(.62,.50,.36),vec3(1.,.90,.62),NI),0):vec4(dusk(vec3(.10,.07,.05),.2),0);
+  vec2 p=vec2(treeX(),ground(treeX(),TREE)-.012)+q*S;
+  gl_Position=vec4(p.x/asp*2.,p.y*2.-1.,0,1);
+  gl_PointSize=max(bulb?3.:1.6,(GLOW>.5?.052:bulb?.0056+.0012*NI:.0013)*2.*S*res.y);
+}`;
+const BULB_F = COMMON + `flat in vec4 vc; out vec4 o; void main(){ vec2 q=gl_PointCoord*2.-1.; float d=length(q); if(d>1.) discard;
+  float k=vc.a>.5?pow(1.-d,2.2)+.35*exp(-d*d*30.):1.; o=vec4(vc.rgb*k,vc.a*min(.8,k*vc.r*.9)); }`;   // halo alpha: how much blue sky it replaces
 
 // Winter only: a snowman.
 const SNOWMAN_V = COMMON + `out vec2 lp; void main(){
@@ -384,7 +411,7 @@ function program(v, f) {
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
   const at = {}; return {p, u: n => at[n] ??= gl.getUniformLocation(p, n)};
 }
-const P = {sky:program(QUAD,SKY), grass:program(GRASS_V,GRASS_F), tree:program(TREE_V,TREE_F), rays:program(QUAD,RAYS), match:program(QUAD,MATCH), draw:program(QUAD,DRAW), bird:program(BIRD_V,BIRD_F), pair:program(PAIR_V,PAIR_F), drift:program(DRIFT_V,DRIFT_F), snowman:program(SNOWMAN_V,SNOWMAN_F)};
+const P = {sky:program(QUAD,SKY), grass:program(GRASS_V,GRASS_F), tree:program(TREE_V,TREE_F), rays:program(QUAD,RAYS), match:program(QUAD,MATCH), draw:program(QUAD,DRAW), bird:program(BIRD_V,BIRD_F), pair:program(PAIR_V,PAIR_F), drift:program(DRIFT_V,DRIFT_F), snowman:program(SNOWMAN_V,SNOWMAN_F), bulb:program(BULB_V,BULB_F)};
 
 /* ---------- tree: grown once, lit once, swayed on the GPU ---------- */
 const {data: treeData, count: treeCount} = (() => {
@@ -515,6 +542,11 @@ function render(t) {
   use(P.snowman); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   gl.bindVertexArray(treeVAO); use(P.tree); gl.drawArrays(gl.POINTS, 0, treeCount);
   grass(TREE, BLADES);
+  if (night) { // halos tint what is behind them; stored alpha stays untouched because the light shafts read it
+    gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+    use(P.bulb); gl.uniform1f(P.bulb.u('GLOW'), 1); gl.drawArrays(gl.POINTS, 900, 30); gl.disable(gl.BLEND);
+  }
+  use(P.bulb); gl.uniform1f(P.bulb.u('GLOW'), 0); gl.drawArrays(gl.POINTS, 0, 930);
   use(P.drift); gl.drawArrays(gl.POINTS, 0, 960);
 
   gl.activeTexture(gl.TEXTURE0);
