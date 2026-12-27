@@ -9,32 +9,28 @@ canvas{display:block;width:100vw;height:100dvh}
 p{color:#f3c98a;font:16px/1.5 Consolas,monospace;padding:24px;max-width:60ch}
 nav{position:fixed;right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px;max-width:calc(100vw - 32px)}
 fieldset{margin:0;padding:0;border:0;display:flex;min-width:0}
-button,summary,input{box-sizing:border-box;font:15px/1 Consolas,Menlo,monospace;min-height:44px;padding:0 14px;border:1px solid #ffe2b0;border-radius:0;background:#1b140ccc;color:#ffe9c9;cursor:pointer}
+button,input{box-sizing:border-box;font:15px/1 Consolas,Menlo,monospace;min-height:44px;padding:0 14px;border:1px solid #ffe2b0;border-radius:0;background:#1b140ccc;color:#ffe9c9;cursor:pointer}
 fieldset button+button{border-left:0}
-button[aria-pressed=true]{background:#ffe2b0;color:#1b140c}
-:is(button,summary,input):focus-visible{outline:3px solid #fff;outline-offset:3px}
-aside{position:fixed;left:max(16px,env(safe-area-inset-left));top:max(16px,env(safe-area-inset-top));display:grid;gap:10px;justify-items:start;width:min(356px,calc(100vw - 32px));pointer-events:none}
-aside>*{pointer-events:auto}
-summary{display:inline-flex;align-items:center;list-style:none}
-summary::-webkit-details-marker{display:none}
-form{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;padding:12px;background:#1b140ce6;color:#ffe9c9;font:15px/1.4 Consolas,Menlo,monospace}
+button:is([aria-pressed=true],[aria-expanded=true]){background:#ffe2b0;color:#1b140c}
+:is(button,input):focus-visible{outline:3px solid #fff;outline-offset:3px}
+aside{position:absolute;right:0;bottom:calc(100% + 10px);box-sizing:border-box;width:min(356px,calc(100vw - 32px));max-height:calc(100dvh - 86px);overflow:auto;padding:12px;background:#1b140ce6;color:#ffe9c9;font:15px/1.4 Consolas,Menlo,monospace}
+nav:has(#music[aria-expanded=false]) aside{visibility:hidden}   /* not display:none, so the song plays on */
+form{display:flex;flex-wrap:wrap;gap:8px}
 form label,form output:not(:empty){width:100%}
 input{flex:1;min-width:0;font-size:16px;cursor:text}
-#player{width:100%}
+#player{margin-top:12px}
 #player iframe{display:block;width:100%;height:200px;border:0;margin-bottom:8px}
-#player:has(#hide[aria-pressed=true]) iframe{position:absolute;visibility:hidden}
 </style>
 <canvas role="img" aria-label="Animated ASCII art: a boy and a girl sit under a big tree on a hill, watching the sunset by day and the moon, shooting stars and northern lights by night, with a string of warm bulbs glowing in the tree. Birds pass by, and the seasons can be changed; winter brings a snowman. Press space or click to pause."></canvas>
 <nav aria-label="Scene">
 <fieldset id="season" aria-label="Season"><button type="button" aria-pressed="false">Spring</button><button type="button" aria-pressed="true">Summer</button><button type="button" aria-pressed="false">Autumn</button><button type="button" aria-pressed="false">Winter</button></fieldset>
 <fieldset id="time" aria-label="Time of day"><button type="button" aria-pressed="true">Day</button><button type="button" aria-pressed="false">Night</button></fieldset>
-</nav>
-<aside aria-label="Music">
-<details><summary>Music</summary>
+<button type="button" id="music" aria-expanded="false" aria-controls="tunes">Music</button>
+<aside id="tunes" aria-label="Music">
 <form><label for="song">Paste a YouTube link. Only you will hear it.</label><input id="song" type="text" inputmode="url" autocomplete="off" placeholder="https://youtu.be/…" required><button>Play</button><output for="song"></output></form>
-</details>
-<div id="player" hidden><button type="button" id="loop" aria-pressed="false">Loop</button> <button type="button" id="hide" aria-pressed="false">Hide video</button> <button type="button" id="stop">Stop</button></div>
+<div id="player" hidden><button type="button" id="loop" aria-pressed="false">Loop</button> <button type="button" id="stop">Stop</button></div>
 </aside>
+</nav>
 <script>
 const cv = document.querySelector('canvas'), gl = cv.getContext('webgl2', {antialias:false, alpha:false});
 if (!gl) { document.body.innerHTML = '<p>This scene needs WebGL 2. Turn on hardware acceleration in your browser settings, then reload.</p>'; throw Error('WebGL 2 unavailable'); }
@@ -620,7 +616,7 @@ function frame(now) {
 function wake() { if (!queued) { queued = true; requestAnimationFrame(frame); } }
 function toggle() { playing = !playing; wake(); }
 cv.addEventListener('click', toggle);
-addEventListener('keydown', e => { if (e.code === 'Space' && !e.repeat && !e.target.closest('button,summary,input')) { e.preventDefault(); toggle(); } });
+addEventListener('keydown', e => { if (e.code === 'Space' && !e.repeat && !e.target.closest('button,input')) { e.preventDefault(); toggle(); } });
 function choice(id, pick) {
   const bs = [...document.querySelectorAll(`#${id} button`)];
   bs.forEach((b, i) => b.addEventListener('click', () => { bs.forEach(o => o.setAttribute('aria-pressed', o === b)); pick(i); wake(); }));
@@ -641,15 +637,15 @@ function videoId(link) {
 }
 console.assert(['https://www.youtube.com/watch?v=aaaaaaaaaaa&list=x', 'youtu.be/aaaaaaaaaaa?si=x', 'https://music.youtube.com/watch?v=aaaaaaaaaaa', 'https://m.youtube.com/shorts/aaaaaaaaaaa'].every(videoId)
   && !['', 'hello', 'https://youtube.com/@someone', 'https://evil.com/watch?v=aaaaaaaaaaa', 'https://youtu.be/aaaaaaaaaa"'].some(videoId), 'videoId misreads links');
-const form = document.querySelector('form'), player = document.getElementById('player'), loop = document.getElementById('loop'), hide = document.getElementById('hide');
-for (const b of [loop, hide]) b.addEventListener('click', () => b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'));
+const form = document.querySelector('form'), player = document.getElementById('player'), loop = document.getElementById('loop'), music = document.getElementById('music');
+for (const [b, state] of [[loop, 'aria-pressed'], [music, 'aria-expanded']]) b.addEventListener('click', () => b.setAttribute(state, b.getAttribute(state) !== 'true'));
 // YouTube's script tells us when a song ends, so Loop can be switched at any time without restarting it. Loaded with the first song.
 let api;
 const youtube = () => api ??= new Promise(ready => {
   window.onYouTubeIframeAPIReady = ready;
   const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.append(s);
 });
-function stop() { player.querySelector('iframe')?.remove(); player.hidden = true; hide.setAttribute('aria-pressed', false); }   // the next song starts visible: iPhones may need a tap on it
+function stop() { player.querySelector('iframe')?.remove(); player.hidden = true; }
 form.addEventListener('submit', e => {
   e.preventDefault();
   const id = videoId(form.elements.song.value), say = form.querySelector('output');
@@ -658,10 +654,10 @@ form.addEventListener('submit', e => {
   const f = document.createElement('iframe');
   f.title = 'YouTube player'; f.allow = 'autoplay; encrypted-media; picture-in-picture'; f.referrerPolicy = 'strict-origin-when-cross-origin';
   f.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
-  player.prepend(f); player.hidden = false; form.parentElement.open = false;
+  player.prepend(f); player.hidden = false;
   youtube().then(() => { if (f.isConnected) new YT.Player(f, {events: {onStateChange(e) {
     if (e.data === YT.PlayerState.ENDED && loop.getAttribute('aria-pressed') === 'true') e.target.playVideo(); }}}); });
 });
-document.getElementById('stop').addEventListener('click', () => { stop(); document.querySelector('summary').focus(); });
+document.getElementById('stop').addEventListener('click', () => { stop(); music.focus(); });
 </script>
 </html>
